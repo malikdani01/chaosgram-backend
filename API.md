@@ -1,0 +1,73 @@
+# Chaosgram API contract
+
+Base URL: `https://<api>.onrender.com/api` (front-end sets this as `API_BASE` in one config file).
+Auth: `Authorization: Bearer <access_token>`. Access token 1h; refresh token 30 days, rotated on use.
+Errors: `{ "error": "message" }` with proper HTTP status. Lists accept `?limit=&offset=` where noted in code.
+
+## Auth (Chaosgram's own accounts)
+| Method | Path | Auth | Body / notes |
+|---|---|---|---|
+| POST | `/auth/register` | – | `{username,email,password,display_name?,bio?}` → 201 `{user,access_token,refresh_token}` |
+| POST | `/auth/login` | – | `{username|email,password}` → tokens |
+| POST | `/auth/refresh` | – | `{refresh_token}` → new tokens (old refresh revoked) |
+| POST | `/auth/logout` | ✓ | `{refresh_token?}` |
+| GET | `/auth/me` | ✓ | `{user}` incl. counts + email |
+| POST | `/auth/change-password` | ✓ | `{current_password,new_password}` (revokes all refresh tokens) |
+
+## Users & follows
+| GET | `/users/search?q=` | optional | `{users}` |
+| GET | `/users/:username` | optional | `{user}` with posts/followers/following counts, `is_following` |
+| PATCH | `/users/me/profile` | ✓ | multipart or JSON: `display_name,bio`, file `avatar` |
+| POST/DELETE | `/users/:username/follow` | ✓ | follow / unfollow |
+| GET | `/users/:username/followers` · `/following` | optional | `{users}` |
+
+## Posts, reels, explore
+Post object: `id,kind(post|reel),media_url,media_type,caption,audio_label,view_count,created_at,username,display_name,avatar_url,likes_count,comments_count,liked_by_me,saved_by_me,is_following`
+
+| POST | `/posts` | ✓ | multipart: file `media`, `caption`, `kind?`, `audio_label?` |
+| POST | `/reels` | ✓ | same, kind=reel (video recommended) |
+| GET | `/feed` | ✓ | own + followed posts; `fallback:true` = latest posts when feed empty |
+| GET | `/reels` | optional | reels feed |
+| GET | `/explore` | optional | all media, newest first |
+| GET | `/search?q=` | optional | `{users,posts}` |
+| GET | `/users/:username/posts?kind=` · `/users/:username/reels` | optional | profile grids |
+| GET | `/posts/:id` | optional | one post (increments view_count) |
+| DELETE | `/posts/:id` | ✓ | own only |
+| POST/DELETE | `/posts/:id/like` | ✓ | `{liked_by_me,likes_count}` (works for reels too) |
+| POST/DELETE | `/posts/:id/save` | ✓ | |
+| GET | `/me/saved` | ✓ | |
+| GET/POST | `/posts/:id/comments` | opt/✓ | POST `{body}` |
+| DELETE | `/comments/:id` | ✓ | own only |
+
+## Stories
+| POST | `/stories` | ✓ | multipart `media`; expires in 24h |
+| GET | `/stories` | ✓ | active stories from own + followed |
+| DELETE | `/stories/:id` | ✓ | |
+
+## Inbox (REST polling v1 — poll `?since=<ISO>` every few seconds; WebSocket later)
+| GET | `/conversations` | ✓ | other user, last message, `unread_count` |
+| POST | `/conversations` | ✓ | `{username}` → existing or new conversation |
+| GET | `/conversations/:id/messages?since=` | ✓ | marks read |
+| POST | `/conversations/:id/messages` | ✓ | `{body}` |
+| POST | `/conversations/:id/read` | ✓ | |
+
+## Notifications / health
+| GET | `/notifications` | ✓ | like/comment/follow + `unread_count` |
+| POST | `/notifications/read` | ✓ | mark all read |
+| GET | `/health` | – | `{ok:true,...}` (checks DB) |
+
+## Example
+```js
+const r = await fetch(`${API_BASE}/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({username:'chaoson_replay',password})});
+const {access_token,refresh_token,user} = await r.json();
+const form=new FormData(); form.append('media',file); form.append('caption','Daily chaos');
+await fetch(`${API_BASE}/reels`,{method:'POST',headers:{Authorization:`Bearer ${access_token}`},body:form});
+```
+
+## Front-end integration plan (next phase, PWA not edited here)
+1. One `API_BASE` config in the PWA (local `http://localhost:4000/api`, production Render URL).
+2. Store access+refresh tokens in localStorage; on 401, call `/auth/refresh` once and retry; on failure show Chaosgram login screen.
+3. Replace seed/localStorage/IndexedDB data layer (`store.js`/`data.js`) with API calls above — keep IndexedDB only as an offline cache if desired. Uploads go as multipart to `/posts` or `/reels` instead of IndexedDB blobs.
+4. Likes/saves/follows/comments/messages/profile edits become API calls with optimistic UI.
+5. Relative `/uploads/...` URLs (dev only) must be prefixed with the API origin; Cloudinary URLs are absolute.

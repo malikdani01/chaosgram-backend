@@ -1,0 +1,30 @@
+const crypto=require('crypto'), jwt=require('jsonwebtoken'), {query}=require('./db');
+const id=()=>crypto.randomUUID();
+const fail=(status,msg)=>{throw Object.assign(new Error(msg),{status})};
+const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
+function publicUser(u){ if(!u)return null; return {id:u.id,username:u.username,display_name:u.display_name,bio:u.bio,avatar_url:u.avatar_url,created_at:u.created_at,
+ ...(u.posts_count!==undefined?{posts_count:+u.posts_count,followers_count:+u.followers_count,following_count:+u.following_count,is_following:!!u.is_following}:{})}; }
+function secret(){ const s=process.env.JWT_SECRET; if(!s||s.length<32){ if(process.env.NODE_ENV==='production') throw new Error('JWT_SECRET must be at least 32 chars'); return 'dev-only-chaosgram-secret-change-me-32chars';} return s;}
+async function issueTokens(user){
+ const access_token=jwt.sign({sub:user.id,username:user.username},secret(),{expiresIn:process.env.JWT_EXPIRES_IN||'1h'});
+ const refresh_token=crypto.randomBytes(48).toString('base64url');
+ const hash=crypto.createHash('sha256').update(refresh_token).digest('hex');
+ await query(`INSERT INTO refresh_tokens(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '30 days')`,[id(),user.id,hash]);
+ return {access_token,refresh_token,token_type:'Bearer',expires_in:3600};
+}
+function auth(req,res,next){ try{ const h=req.headers.authorization||''; if(!h.startsWith('Bearer ')) fail(401,'Login required');
+ req.user=jwt.verify(h.slice(7),secret()); req.user.id=req.user.sub; next(); }catch(e){ next(e.status?e:Object.assign(new Error('Invalid or expired token'),{status:401})); } }
+function optionalAuth(req,res,next){ if(req.headers.authorization) return auth(req,res,next); req.user=null; next(); }
+const meId=req=>req.user?.id||'';
+async function notify(userId,actorId,type,postId=null,commentId=null){ if(userId===actorId)return;
+ await query('INSERT INTO notifications(id,user_id,actor_id,type,post_id,comment_id) VALUES($1,$2,$3,$4,$5,$6)',[id(),userId,actorId,type,postId,commentId]); }
+const page=req=>({limit:Math.min(Math.max(+req.query.limit||30,1),100),offset:Math.max(+req.query.offset||0,0)});
+function postSelect(where){ return `SELECT p.*,u.username,u.display_name,u.avatar_url,
+ (SELECT count(*) FROM likes l WHERE l.post_id=p.id)::int AS likes_count,
+ (SELECT count(*) FROM comments c WHERE c.post_id=p.id)::int AS comments_count,
+ EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.user_id=$1) AS liked_by_me,
+ EXISTS(SELECT 1 FROM saves s WHERE s.post_id=p.id AND s.user_id=$1) AS saved_by_me,
+ EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=p.user_id) AS is_following
+ FROM posts p JOIN users u ON u.id=p.user_id ${where}`; }
+function shapePost(p){ const {storage_key,...r}=p; r.view_count=+p.view_count; return r; }
+module.exports={id,fail,wrap,publicUser,issueTokens,auth,optionalAuth,meId,notify,page,postSelect,shapePost,secret};

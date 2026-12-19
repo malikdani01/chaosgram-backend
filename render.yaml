@@ -1,0 +1,53 @@
+# Render Blueprint — Chaosgram backend
+# The front-end PWA is a separate repo/static site (its own render.yaml).
+# Check Render's CURRENT free-tier limits before deploying: free web services
+# sleep when idle, free Postgres has size/expiry limits, cron jobs may be paid.
+databases:
+  - name: chaosgram-db
+    databaseName: chaosgram
+    plan: free   # check current limits/expiry; Neon or Supabase free Postgres also work (just set DATABASE_URL)
+
+services:
+  - type: web
+    name: chaosgram-api
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: npm start        # migrations run automatically on boot
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase: { name: chaosgram-db, property: connectionString }
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false                # set to the front-end URL, e.g. https://chaosgram.onrender.com
+      - key: FRONTEND_URL
+        sync: false
+      - key: STORAGE_DRIVER
+        value: cloudinary          # Render disk is ephemeral — never store uploads on it in production
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+
+  # Optional scheduled backup (uncomment after checking cron pricing and
+  # setting a PRIVATE S3-compatible bucket — backups contain private data):
+  # - type: cron
+  #   name: chaosgram-backup
+  #   runtime: docker
+  #   dockerfilePath: ./Dockerfile.backup
+  #   schedule: "30 3 * * *"     # daily 03:30 UTC
+  #   envVars:
+  #     - key: DATABASE_URL
+  #       fromDatabase: { name: chaosgram-db, property: connectionString }
+  #     - key: BACKUP_S3_BUCKET
+  #       sync: false
+  #     - key: AWS_ACCESS_KEY_ID
+  #       sync: false
+  #     - key: AWS_SECRET_ACCESS_KEY
+  #       sync: false

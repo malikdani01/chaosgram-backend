@@ -1,0 +1,5 @@
+FROM node:20-alpine
+RUN apk add --no-cache bash postgresql-client aws-cli coreutils
+WORKDIR /app
+COPY scripts/backup.sh scripts/backup.sh
+CMD ["bash","scripts/backup.sh"]
