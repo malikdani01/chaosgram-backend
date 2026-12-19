@@ -31,6 +31,7 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('liked_by_me in feed',(await call('GET','/feed',{token:A})).j.posts[0].liked_by_me===true);
   ok('save',(await call('POST',`/posts/${pid}/save`,{token:A})).j.saved_by_me);
   ok('saved list',(await call('GET','/me/saved',{token:A})).j.posts.length===1);
+  ok('saves_count 1',(await call('GET',`/posts/${pid}`,{token:A})).j.post.saves_count===1);
   let c=await call('POST',`/posts/${pid}/comments`,{token:A,body:{body:'Clean 🔥'}}); ok('comment',c.s===201);
   ok('comments list',(await call('GET',`/posts/${pid}/comments`)).j.comments.length===1);
   ok('profile counts',(await call('GET','/users/ali.frames',{token:A})).j.user.followers_count===1);

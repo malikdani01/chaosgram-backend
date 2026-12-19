@@ -3,8 +3,14 @@ const express=require('express'),cors=require('cors'),helmet=require('helmet'),p
 const app=express();
 app.set('trust proxy',1);
 app.use(helmet({crossOriginResourcePolicy:{policy:'cross-origin'}}));
-const origins=(process.env.CORS_ORIGINS||'http://localhost:8000,http://127.0.0.1:8000').split(',').map(s=>s.trim()).filter(Boolean);
-app.use(cors({origin:(o,cb)=>cb(null,!o||origins.includes(o)||origins.includes('*')),credentials:true}));
+// CORS allow-list. Production: ONLY the exact origins in CORS_ORIGINS (the real
+// front-end URL) — never '*', which is ignored if someone sets it. Development
+// (NODE_ENV != production) also allows the local front-end dev server, even when
+// CORS_ORIGINS is set. Trailing slashes are stripped: an Origin header never has
+// one, so "https://x.onrender.com/" in env would otherwise silently never match.
+const origins=new Set((process.env.CORS_ORIGINS||'').split(',').map(s=>s.trim().replace(/\/+$/,'')).filter(s=>s&&s!=='*'));
+if(process.env.NODE_ENV!=='production') for(const o of ['http://localhost:8000','http://127.0.0.1:8000']) origins.add(o);
+app.use(cors({origin:(o,cb)=>cb(null,!o||origins.has(o)),credentials:true})); // no Origin = curl/health check, not a browser
 app.use(express.json({limit:'2mb'})); app.use(express.urlencoded({extended:true}));
 app.use((req,res,next)=>{const t=Date.now();res.on('finish',()=>console.log(`${req.method} ${req.path} ${res.statusCode} ${Date.now()-t}ms`));next();}); // never logs bodies/tokens
 app.use('/uploads',express.static(path.join(__dirname,'..',process.env.UPLOAD_DIR||'uploads')));

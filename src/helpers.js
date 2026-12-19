@@ -22,6 +22,7 @@ const page=req=>({limit:Math.min(Math.max(+req.query.limit||30,1),100),offset:Ma
 function postSelect(where){ return `SELECT p.*,u.username,u.display_name,u.avatar_url,
  (SELECT count(*) FROM likes l WHERE l.post_id=p.id)::int AS likes_count,
  (SELECT count(*) FROM comments c WHERE c.post_id=p.id)::int AS comments_count,
+ (SELECT count(*) FROM saves s WHERE s.post_id=p.id)::int AS saves_count,
  EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.user_id=$1) AS liked_by_me,
  EXISTS(SELECT 1 FROM saves s WHERE s.post_id=p.id AND s.user_id=$1) AS saved_by_me,
  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=p.user_id) AS is_following

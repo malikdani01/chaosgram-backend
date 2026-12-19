@@ -22,7 +22,7 @@ Errors: `{ "error": "message" }` with proper HTTP status. Lists accept `?limit=&
 | GET | `/users/:username/followers` · `/following` | optional | `{users}` |
 
 ## Posts, reels, explore
-Post object: `id,kind(post|reel),media_url,media_type,caption,audio_label,view_count,created_at,username,display_name,avatar_url,likes_count,comments_count,liked_by_me,saved_by_me,is_following`
+Post object: `id,kind(post|reel),media_url,media_type,caption,audio_label,view_count,created_at,username,display_name,avatar_url,likes_count,comments_count,saves_count,liked_by_me,saved_by_me,is_following`
 
 | POST | `/posts` | ✓ | multipart: file `media`, `caption`, `kind?`, `audio_label?` |
 | POST | `/reels` | ✓ | same, kind=reel (video recommended) |

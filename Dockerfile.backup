@@ -1,3 +1,6 @@
+# Optional scheduled-backup image (Render cron may be paid — check pricing).
+# pg_dump must be >= the Neon server's Postgres version or it refuses to dump;
+# if you see "server version mismatch", bump this base image / postgresql-client.
 FROM node:20-alpine
 RUN apk add --no-cache bash postgresql-client aws-cli coreutils
 WORKDIR /app

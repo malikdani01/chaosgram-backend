@@ -6,7 +6,7 @@ migrations and backups. Front-end (Android PWA) is a separate project.
 
 ## Stack and why
 - **Node.js + Express** — simple, fast to deploy on Render, same language as the front-end.
-- **PostgreSQL (`pg`)** — real relational database with foreign keys/indexes; Render, Neon or Supabase all provide it.
+- **PostgreSQL (`pg`)** — real relational database with foreign keys/indexes; **Neon free** in production (no time limit, no card, 1GB/project) — see the Render Postgres warning below.
 - **JWT + bcrypt** — access token 1h, rotating refresh token 30 days (hashed in DB), passwords bcrypt-hashed (cost 12).
 - **Media storage layer** — local disk for development, **Cloudinary** for production, because Render's free disk is ephemeral (uploads would vanish on restart/redeploy). S3-compatible storage can be added behind `src/storage.js`.
 - Plain JavaScript, minimal dependencies, no build step.
@@ -22,29 +22,54 @@ npm run seed                # OPTIONAL invented demo users/posts
 Migrations run automatically on boot (`migrations/*.sql`, tracked in `schema_migrations`).
 Ammar's own account is **not** seeded — he registers it himself in the app.
 
-## Deploy (GitHub → Render)
-Accounts needed (all free to start; never send passwords in chat — log in yourself / secure entry):
-1. **GitHub** — push this repo (and the front-end repo).
-2. **Render** — New → Blueprint → pick this repo (`render.yaml` creates API + Postgres). Set `CORS_ORIGINS`/`FRONTEND_URL` to the front-end URL.
-3. **Cloudinary** (free) — photos/videos live here permanently. Copy cloud name/API key/secret into Render env vars.
-4. Deploy front-end static site, point its `API_BASE` at the API URL, redeploy.
+## Deploy
+**Full step-by-step: [`DEPLOY.md`](DEPLOY.md)** — two GitHub repos, Neon, Cloudinary,
+Render API + static site, wiring the URLs together, demo seed, first backup,
+troubleshooting. In short:
+
+1. **GitHub** — two repos: `chaosgram-app` (front-end PWA) and `chaosgram-backend` (this API).
+2. **Neon** (free PostgreSQL) — create a project, then Neon console → your project →
+   **Connect** → copy the **pooled** connection string exactly (including
+   `?sslmode=require&channel_binding=require`) as `DATABASE_URL`, and the **direct**
+   (non-pooled) one as `DATABASE_URL_DIRECT` for backups.
+3. **Cloudinary** (free) — photos/videos live here permanently.
+4. **Render** — New → Blueprint → this repo (`render.yaml` creates the API web service
+   only, no database); paste the secrets into Render env vars yourself. Then the
+   front-end static site from its repo, point its `js/config.js` `API_BASE` at the API,
+   set `CORS_ORIGINS`/`FRONTEND_URL` on the API to the real static-site URL, redeploy both.
+
+Ammar creates every account himself; secrets live only in Render env vars — never in
+chat, code or git.
 
 ### Free-tier warnings (check current limits — they change)
-- Render free web service **sleeps when idle** → first request after a while is slow.
-- Render free Postgres has **size and expiry limits** — check current terms; Neon/Supabase free Postgres are good alternatives (just change `DATABASE_URL`).
-- Render cron jobs may be **paid**; backups can also be run manually or from any machine with `pg_dump`.
-- Cloudinary free tier has storage/bandwidth/video-size limits — fine for personal use, not for a big public app.
+- ⚠️ **Render FREE Postgres expires after 30 days, and the data is deleted after a
+  14-day grace period.** That is why production uses Neon. Render Postgres is only a
+  commented-out alternative in `render.yaml`.
+- Render free web service **sleeps after ~15 minutes idle** → the first load after that
+  can take **~1 minute**. This is normal, not a bug. The static front-end does not sleep.
+- **Neon free: 1GB per project**, no time limit, no card. 1GB is a lot of text data
+  (media is in Cloudinary, not the database); check current compute/usage limits.
+- **Cloudinary free** has storage, bandwidth and per-file (especially video) limits —
+  check the current limits in your Cloudinary dashboard; `MAX_UPLOAD_MB` is only the
+  API's own cap and Cloudinary may reject smaller files. Fine for personal use.
+- Render **cron jobs may be paid**; backups can be run manually for free (below).
 
 ## Backups
 ```bash
-DATABASE_URL=... npm run backup    # pg_dump custom format, 7 daily + 4 weekly retention
-DATABASE_URL=... bash scripts/restore.sh backups/daily/chaosgram_....dump
+export DATABASE_URL_DIRECT='postgresql://...direct neon string...?sslmode=require&channel_binding=require'
+npm run backup    # pg_dump custom format, 7 daily + 4 weekly retention
+bash scripts/restore.sh backups/daily/chaosgram_....dump
 ```
+- Backups use Neon's **direct** (non-pooled) string: `DATABASE_URL_DIRECT` is preferred
+  when set (`DATABASE_URL` is only a fallback, and a `-pooler` host triggers a warning).
+  The SSL params pass straight through to `pg_dump`; single-quote the string in a shell
+  or the `&` breaks the command. `pg_dump` must be **>= the Neon server version**.
 - Set `BACKUP_S3_BUCKET` (+ AWS keys, optional endpoint) to copy each backup to **private** S3-compatible storage.
 - **Never** put backups in a public GitHub repo/release — they contain private data (emails, messages, password hashes).
 - Scheduled: uncomment the cron service in `render.yaml` (uses `Dockerfile.backup` with `pg_dump`), or run the script from any scheduler.
 - Media files live in Cloudinary; the DB dump stores their URLs/keys. Enable Cloudinary backup/versioning if available, or sync media separately for full disaster recovery.
-- Test a restore before trusting a backup.
+- Test a restore before trusting a backup — into a **throwaway** Neon project/database,
+  never by restoring over production.
 
 ## Security basics included
 Helmet headers, CORS allow-list via env, auth rate limiting, input validation,

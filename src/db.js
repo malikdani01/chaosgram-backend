@@ -5,8 +5,30 @@ async function init() {
   ready = (async () => {
     if (process.env.DATABASE_URL) {
       const { Pool } = require('pg');
-      const ssl = process.env.PGSSLMODE === 'disable' || /localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL) ? false : { rejectUnauthorized: false };
-      client = new Pool({ connectionString: process.env.DATABASE_URL, ssl, max: 10 });
+      // Neon (production): use the POOLED connection string from the Neon console
+      // (Connect -> pooled connection), copied exactly, e.g.
+      //   postgresql://user:pass@ep-xxxx-pooler.<region>.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+      // If the string already says how to do SSL (sslmode=/ssl=), pass NO explicit
+      // `ssl` option: an explicit option would override it and, with
+      // rejectUnauthorized:false, silently downgrade Neon's verified TLS.
+      // (`pg` treats sslmode=require as verified TLS; Neon uses a public CA, so it
+      // works as-is, and `pg` safely ignores channel_binding, which libpq/pg_dump use.)
+      const url = process.env.DATABASE_URL;
+      let host = '', hasSslParam = false;
+      try { const u = new URL(url); host = u.hostname;
+        hasSslParam = u.searchParams.has('sslmode') || u.searchParams.has('ssl'); } catch { /* let pg report a bad URL */ }
+      const local = ['localhost', '127.0.0.1', '::1'].includes(host);
+      const config = { connectionString: url,
+        // Small pool: one free Render instance, and Neon free prefers its pooler
+        // over many direct connections. Generous connect timeout for cold starts
+        // (a sleeping API / suspended Neon compute can take a few seconds to wake).
+        max: Math.max(1, +process.env.PG_POOL_MAX || 5),
+        idleTimeoutMillis: 30000, connectionTimeoutMillis: 15000 };
+      if (!hasSslParam) {
+        // No SSL instruction in the string: none for local dev, SSL for anything remote.
+        config.ssl = (process.env.PGSSLMODE === 'disable' || local) ? false : { rejectUnauthorized: false };
+      }
+      client = new Pool(config);
     } else if (process.env.NODE_ENV === 'test' || process.env.USE_PGLITE === '1') {
       // Real PostgreSQL compiled to WASM (PGlite) — local dev/test only, never production.
       const { PGlite } = await import('@electric-sql/pglite');

@@ -1,11 +1,16 @@
-# Render Blueprint — Chaosgram backend
+# Render Blueprint — Chaosgram backend (API only)
 # The front-end PWA is a separate repo/static site (its own render.yaml).
-# Check Render's CURRENT free-tier limits before deploying: free web services
-# sleep when idle, free Postgres has size/expiry limits, cron jobs may be paid.
-databases:
-  - name: chaosgram-db
-    databaseName: chaosgram
-    plan: free   # check current limits/expiry; Neon or Supabase free Postgres also work (just set DATABASE_URL)
+# Full non-expert walkthrough: DEPLOY.md. Check Render's CURRENT free-tier
+# limits before deploying: the free web service sleeps after ~15 minutes idle
+# (first load after that can take ~1 minute), and cron jobs may be paid.
+#
+# DATABASE = Neon free PostgreSQL, NOT Render Postgres.
+# Why: Render's FREE Postgres expires after 30 days and the data is deleted
+# after a 14-day grace period. Neon free has no such time limit (1GB/project,
+# no card). So this Blueprint creates no database: DATABASE_URL is a secret you
+# paste in yourself (Neon console -> your project -> Connect -> POOLED
+# connection string, copied exactly including ?sslmode=require...).
+# Secrets live only in Render env vars — never in this file, code, or chat.
 
 services:
   - type: web
@@ -19,13 +24,13 @@ services:
       - key: NODE_ENV
         value: production
       - key: DATABASE_URL
-        fromDatabase: { name: chaosgram-db, property: connectionString }
+        sync: false                # Neon POOLED connection string (see above)
       - key: JWT_SECRET
-        generateValue: true
+        generateValue: true        # Render generates it; never type/commit your own
       - key: CORS_ORIGINS
-        sync: false                # set to the front-end URL, e.g. https://chaosgram.onrender.com
+        sync: false                # exact front-end URL, e.g. https://chaosgram.onrender.com (no trailing slash, never *)
       - key: FRONTEND_URL
-        sync: false
+        sync: false                # same front-end URL (demo-seed image URLs point at it)
       - key: STORAGE_DRIVER
         value: cloudinary          # Render disk is ephemeral — never store uploads on it in production
       - key: CLOUDINARY_CLOUD_NAME
@@ -34,20 +39,46 @@ services:
         sync: false
       - key: CLOUDINARY_API_SECRET
         sync: false
+      - key: MAX_UPLOAD_MB
+        value: "100"               # API cap only; Cloudinary's free limits may be lower — check current limits
+      # PORT is set by Render automatically — do not add it.
 
-  # Optional scheduled backup (uncomment after checking cron pricing and
-  # setting a PRIVATE S3-compatible bucket — backups contain private data):
+  # Optional scheduled backup. WARNING: Render cron jobs may be PAID — check
+  # current pricing first; running scripts/backup.sh manually is free.
+  # Uncomment only after setting up a PRIVATE S3-compatible bucket (backups
+  # contain private data: emails, messages, password hashes).
+  # Backups should use Neon's DIRECT (non-pooled) connection string:
+  # DATABASE_URL_DIRECT is preferred by scripts/backup.sh when set.
   # - type: cron
   #   name: chaosgram-backup
   #   runtime: docker
   #   dockerfilePath: ./Dockerfile.backup
   #   schedule: "30 3 * * *"     # daily 03:30 UTC
   #   envVars:
+  #     - key: DATABASE_URL_DIRECT
+  #       sync: false            # Neon DIRECT (non-pooled) string — this is the one backups use
   #     - key: DATABASE_URL
-  #       fromDatabase: { name: chaosgram-db, property: connectionString }
+  #       sync: false            # same Neon pooled string as the API (fallback only)
   #     - key: BACKUP_S3_BUCKET
+  #       sync: false
+  #     - key: BACKUP_S3_ENDPOINT
   #       sync: false
   #     - key: AWS_ACCESS_KEY_ID
   #       sync: false
   #     - key: AWS_SECRET_ACCESS_KEY
   #       sync: false
+
+# ---------------------------------------------------------------------------
+# ALTERNATIVE (NOT recommended): Render Postgres.
+# !! Render's FREE Postgres expires after 30 days, and after a 14-day grace
+# !! period the data is DELETED. Only use this if you are on a PAID Render
+# !! database plan, or for a throwaway test you are happy to lose.
+# To use it anyway: uncomment the block below, and in the API service replace
+# the DATABASE_URL env var above with:
+#       - key: DATABASE_URL
+#         fromDatabase: { name: chaosgram-db, property: connectionString }
+# (and do the same in the cron section). No code change is needed.
+# databases:
+#   - name: chaosgram-db
+#     databaseName: chaosgram
+#     plan: free   # <- 30-day expiry + data deletion after 14-day grace. See above.
