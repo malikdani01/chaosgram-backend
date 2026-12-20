@@ -22,7 +22,9 @@ Errors: `{ "error": "message" }` with proper HTTP status. Lists accept `?limit=&
 | GET | `/users/:username/followers` · `/following` | optional | `{users}` |
 
 ## Posts, reels, explore
-Post object: `id,kind(post|reel),media_url,media_type,media_width,media_height,caption,audio_label,view_count,created_at,username,display_name,avatar_url,likes_count,comments_count,saves_count,reposts_count,shares_count,liked_by_me,saved_by_me,reposted_by_me,is_following,author_verified` (every `*_by_me` is `false` when anonymous; counts are numbers)
+Post object: `id,kind(post|reel),media_url,media_type,media_width,media_height,caption,audio_label,views_count,view_count,created_at,username,display_name,avatar_url,likes_count,comments_count,saves_count,reposts_count,shares_count,liked_by_me,saved_by_me,reposted_by_me,is_following,author_verified` (every `*_by_me` is `false` when anonymous; counts are numbers)
+
+**View counts:** one real counter — `posts.view_count` from migration 001 (migration 005 adds only the `post_views` debounce table, deliberately no second counter column) — returned under **both** names on every post/reel object (feed, reels, explore, search, profile posts/reels, saved, reposts, single, create): `views_count` (read this one) and `view_count`, always the same number, never null. It moves **only** through `POST /posts/:id/view` below: call it when a video/reel actually starts playing on screen. Videos only (reels and video posts; an image is a quiet `counted:false` no-op, so fire-and-forget is safe), login required, and debounced per viewer+post — the same person counts at most **once an hour** per video, so scrolling in and out, looping, or reopening the app cannot inflate it (owner included, same rule). `GET /posts/:id` no longer increments anything. Note: counts start from whatever the old GET had already accumulated before 005; nothing is seeded or faked.
 
 **Verified tick:** `users.is_verified` (migration 004, default `false`, set only in the database — no endpoint can set it, so nobody can verify themselves). User objects carry `is_verified`; post/reel objects carry `author_verified`; comments, stories and conversations carry `is_verified`, notifications `actor_verified`. Always a real boolean.
 
@@ -35,7 +37,7 @@ Post object: `id,kind(post|reel),media_url,media_type,media_width,media_height,c
 | GET | `/explore` | optional | all media, newest first |
 | GET | `/search?q=` | optional | `{users,posts}` |
 | GET | `/users/:username/posts?kind=` · `/users/:username/reels` | optional | profile grids |
-| GET | `/posts/:id` | optional | one post (increments view_count) |
+| GET | `/posts/:id` | optional | one post (does **not** count a view — see view counts above) |
 | DELETE | `/posts/:id` | ✓ | own only |
 | POST/DELETE | `/posts/:id/like` | ✓ | `{liked_by_me,likes_count}` (works for reels too) |
 | POST/DELETE | `/posts/:id/save` | ✓ | |
@@ -43,6 +45,7 @@ Post object: `id,kind(post|reel),media_url,media_type,media_width,media_height,c
 | POST | `/posts/:id/repost` | ✓ | `{ok:true,reposted_by_me:true,reposts_count}`; idempotent (repeat neither double-counts nor re-notifies), 404 unknown post, notifies owner (`repost`), own post allowed with no self-notification; reels too |
 | DELETE | `/posts/:id/repost` | ✓ | `{ok:true,reposted_by_me:false,reposts_count}`; idempotent |
 | POST | `/posts/:id/share` | ✓ | `{ok:true,shares_count}`; a plain counter — every call increments (call it when the user actually shares), 404 unknown post |
+| POST | `/posts/:id/view` | ✓ | no body → `{ok:true,counted,views_count,view_count}`; videos/reels only (image = `counted:false`, still 200), same viewer counts at most once per hour per video, 404 unknown post, 401 without login |
 | GET | `/users/:username/reposts` | optional | `{posts,reposts}` (same list under both keys), posts+reels that user reposted, newest repost first, `?limit=&offset=`, 404 unknown user; `reposted_by_me` is about the viewer, not the profile |
 | GET/POST | `/posts/:id/comments` | opt/✓ | POST `{body}` |
 | DELETE | `/comments/:id` | ✓ | own only |

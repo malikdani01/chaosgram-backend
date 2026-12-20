@@ -34,7 +34,10 @@ function postSelect(where){ return `SELECT p.*,u.username,u.display_name,u.avata
  EXISTS(SELECT 1 FROM reposts rp WHERE rp.post_id=p.id AND rp.user_id=$1) AS reposted_by_me,
  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=p.user_id) AS is_following
  FROM posts p JOIN users u ON u.id=p.user_id ${where}`; }
-function shapePost(p){ const {storage_key,...r}=p; r.view_count=+p.view_count; r.shares_count=+(p.shares_count||0);
+function shapePost(p){ const {storage_key,...r}=p;
+ // One counter, two names: posts.view_count (001) is returned as views_count
+ // (what the frontend reads) and view_count (older code) -- always identical.
+ r.view_count=+(p.view_count||0); r.views_count=r.view_count; r.shares_count=+(p.shares_count||0);
  r.reposts_count=+(p.reposts_count||0); r.reposted_by_me=!!p.reposted_by_me; r.author_verified=!!p.author_verified;
  // Natural pixel size: numbers, or null when unknown (pre-003 rows, unmeasured
  // uploads) — never 0/undefined, so the frontend can branch on null alone.

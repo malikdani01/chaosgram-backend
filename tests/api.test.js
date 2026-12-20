@@ -198,6 +198,47 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('notifications actor_verified present',(await call('GET','/notifications',{token:B})).j.notifications.every(x=>x.actor_verified===false));
   ok('followers/following is_verified',(await call('GET','/users/ammar_test/following')).j.users[0].is_verified===true);
   ok('login returns is_verified',(await call('POST','/auth/login',{body:{username:'ali.frames',password:'password123'}})).j.user.is_verified===true);
+  // View counts (migration 005): videos only, 1 per viewer per hour, no fakes
+  const vidId=vid.j.post.id, db=require('../src/db');
+  ok('new video views_count 0 = view_count',vid.j.post.views_count===0&&vid.j.post.view_count===0);
+  ok('view needs auth 401',(await call('POST',`/posts/${vidId}/view`)).s===401);
+  ok('view unknown post 404',(await call('POST','/posts/nope/view',{token:A})).s===404);
+  let imgView=await call('POST',`/posts/${dimId}/view`,{token:A});
+  ok('image view is a no-op',imgView.s===200&&imgView.j.counted===false&&imgView.j.views_count===0);
+  ok('reading a post does not count a view',(await call('GET',`/posts/${vidId}`)).j.post.views_count===0&&
+    (await call('GET',`/posts/${vidId}`,{token:A})).j.post.views_count===0);
+  let v1=await call('POST',`/posts/${vidId}/view`,{token:A});
+  ok('first view counts 1',v1.s===200&&v1.j.ok===true&&v1.j.counted===true&&v1.j.views_count===1&&v1.j.view_count===1);
+  let v2=await call('POST',`/posts/${vidId}/view`,{token:A});
+  ok('same viewer within the hour not recounted',v2.j.counted===false&&v2.j.views_count===1);
+  ok('looping/reopening still 1',(await call('POST',`/posts/${vidId}/view`,{token:A})).j.views_count===1);
+  let v3=await call('POST',`/posts/${vidId}/view`,{token:sneak.j.access_token});
+  ok('another viewer counts 2',v3.j.counted===true&&v3.j.views_count===2);
+  let v4=await call('POST',`/posts/${vidId}/view`,{token:B}); // the owner, same debounce
+  ok('owner view counts 3, then debounced',v4.j.views_count===3&&
+    (await call('POST',`/posts/${vidId}/view`,{token:B})).j.counted===false);
+  // 59 minutes ago: still inside the hour. 61 minutes: counts again.
+  await db.query("UPDATE post_views SET viewed_at=now()-interval '59 minutes' WHERE post_id=$1 AND user_id=(SELECT id FROM users WHERE username='ammar_test')",[vidId]);
+  ok('59 min later not recounted',(await call('POST',`/posts/${vidId}/view`,{token:A})).j.counted===false);
+  await db.query("UPDATE post_views SET viewed_at=now()-interval '61 minutes' WHERE post_id=$1 AND user_id=(SELECT id FROM users WHERE username='ammar_test')",[vidId]);
+  let v5=await call('POST',`/posts/${vidId}/view`,{token:A});
+  ok('after an hour counts again (4)',v5.j.counted===true&&v5.j.views_count===4);
+  ok('debounce state is one row per viewer+post',
+    +(await db.query('SELECT count(*) c FROM post_views WHERE post_id=$1',[vidId])).rows[0].c===3);
+  await call('POST',`/posts/${vidId}/save`,{token:A}); await call('POST',`/posts/${vidId}/repost`,{token:A});
+  const viewsOf=list=>{const x=list.find(y=>y.id===vidId); return x&&x.views_count===4&&x.view_count===4;};
+  ok('views_count in detail/reels/explore/search/profile/saved/reposts',
+    (await call('GET',`/posts/${vidId}`)).j.post.views_count===4&&
+    viewsOf((await call('GET','/reels',{token:A})).j.reels)&&
+    viewsOf((await call('GET','/explore')).j.items)&&
+    viewsOf((await call('GET','/search?q=dims%20reel')).j.posts)&&
+    viewsOf((await call('GET','/users/ali.frames/posts')).j.posts)&&
+    viewsOf((await call('GET','/users/ali.frames/reels')).j.reels)&&
+    viewsOf((await call('GET','/me/saved',{token:A})).j.posts)&&
+    viewsOf((await call('GET','/users/ammar_test/reposts')).j.posts));
+  ok('views_count number on every feed/explore item',
+    (await call('GET','/feed',{token:A})).j.posts.every(x=>typeof x.views_count==='number')&&
+    (await call('GET','/explore')).j.items.every(x=>typeof x.views_count==='number'&&x.views_count===x.view_count));
   console.log(`\n${n}/${n} tests PASS`);
  } finally { srv.close(); await close(); }
 })().catch(e=>{console.error('TEST FAILURE',e);process.exit(1);});
