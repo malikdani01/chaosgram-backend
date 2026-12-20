@@ -149,6 +149,21 @@ r.delete('/posts/:id/like',auth,wrap(async(req,res)=>{ await query('DELETE FROM 
 r.post('/posts/:id/save',auth,wrap(async(req,res)=>{ if(!await getPost(req.params.id))fail(404,'Post not found');
  await query('INSERT INTO saves(user_id,post_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[req.user.id,req.params.id]); res.json({ok:true,saved_by_me:true}); }));
 r.delete('/posts/:id/save',auth,wrap(async(req,res)=>{ await query('DELETE FROM saves WHERE user_id=$1 AND post_id=$2',[req.user.id,req.params.id]); res.json({ok:true,saved_by_me:false}); }));
+/* Professional dashboard: REAL totals for the signed-in user's own posts.
+   views_30d counts post_views rows touched in the last 30 days -- that table
+   holds one row per viewer+post (last counted view), so this is distinct
+   viewer/post views in 30 days, not repeat hourly views. views_total is the
+   full posts.view_count sum. */
+r.get('/me/dashboard',auth,wrap(async(req,res)=>{ const {rows}=await query(`
+ SELECT (SELECT count(*) FROM post_views v JOIN posts p ON p.id=v.post_id
+          WHERE p.user_id=$1 AND v.viewed_at>=now()-interval '30 days')::int views_30d,
+  COALESCE((SELECT sum(view_count) FROM posts WHERE user_id=$1),0)::bigint views_total,
+  (SELECT count(*) FROM posts WHERE user_id=$1)::int posts,
+  (SELECT count(*) FROM likes l JOIN posts p ON p.id=l.post_id WHERE p.user_id=$1)::int likes,
+  (SELECT count(*) FROM comments c JOIN posts p ON p.id=c.post_id WHERE p.user_id=$1)::int comments,
+  (SELECT count(*) FROM follows WHERE following_id=$1)::int followers`,[req.user.id]);
+ const d=rows[0]||{}; Object.keys(d).forEach(k=>d[k]=+d[k]||0);
+ res.json({dashboard:d}); }));
 r.get('/me/saved',auth,wrap(async(req,res)=>{ const {rows}=await query(postSelect('JOIN saves sv ON sv.post_id=p.id AND sv.user_id=$1 ORDER BY sv.created_at DESC'),[req.user.id]);
  res.json({posts:rows.map(shapePost)}); }));
 /* Reposts / shares (posts and reels alike). Reposting your own post is allowed;
