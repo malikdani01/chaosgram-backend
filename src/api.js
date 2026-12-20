@@ -7,6 +7,36 @@ const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:(+process.e
  fileFilter:(req,file,cb)=>{ const ok=/^(image\/(jpeg|png|webp|gif|heic|heif)|video\/(mp4|webm|quicktime))$/.test(file.mimetype); cb(ok?null:Object.assign(new Error('Only JPG/PNG/WebP/GIF images and MP4/WebM/MOV videos are allowed'),{status:400}),ok); }});
 const authLimiter=rateLimit({windowMs:15*60*1000,limit:30,standardHeaders:true,legacyHeaders:false});
 const str=(v,max)=>String(v??'').trim().slice(0,max);
+/* Insights inputs (006). The page a view/watch session started on is a small
+   closed vocabulary -- anything else (missing, a typo, a future page the
+   server does not know yet) is stored as 'unknown', never rejected, so
+   tracking can never break playback. Client-reported numbers are clamped to
+   sane ranges; a non-number is NaN here (Number(null/'') would be a fake 0). */
+const SOURCES=new Set(['reels','explore','profile','home','posts','detail','unknown']);
+const viewSource=v=>{ const s=String(v??'').trim().toLowerCase(); return SOURCES.has(s)?s:'unknown'; };
+const num=v=>(typeof v==='number'||(typeof v==='string'&&v.trim()))?Number(v):NaN;
+const clampNum=(v,max)=>{ const n=num(v); return Number.isFinite(n)?Math.min(Math.max(n,0),max):0; };
+const progressOrNull=v=>Number.isFinite(num(v))?clampNum(v,1):null; // unknown stays null, never a guessed 0
+/* Optional self-declared demographics (006), for audience insights. Returns
+   ONLY the fields actually present in the body, so a profile PATCH that does
+   not mention them leaves them alone, while ''/null clears one. Birth year
+   only -- no full date of birth is ever asked for or stored. */
+function demoFields(body){ const out={};
+ if(body?.birth_year!==undefined){ const v=body.birth_year;
+  if(v===null||v==='') out.birth_year=null;
+  else { const n=num(v); if(!Number.isInteger(n)||n<1900||n>new Date().getFullYear())
+    fail(400,'birth_year must be a year between 1900 and now'); out.birth_year=n; } }
+ if(body?.gender!==undefined){ const g=String(body.gender??'').trim().toLowerCase();
+  if(!g) out.gender=null;
+  else if(['woman','man','other','prefer_not'].includes(g)) out.gender=g;
+  else fail(400,'gender must be woman, man, other or prefer_not'); }
+ if(body?.country!==undefined) out.country=str(body.country,60)||null;
+ return out; }
+/* The private half of a user, added EXPLICITLY and only to responses about
+   the signed-in user themselves. publicUser() (helpers.js) whitelists its
+   fields and never includes these, so profiles, search, followers, comments
+   and posts cannot leak them. */
+const privateDemo=u=>({birth_year:u.birth_year==null?null:+u.birth_year,gender:u.gender||null,country:u.country||null});
 /* Natural media size to store with an upload, as [width,height] or [null,null].
    Server-measured dimensions (Cloudinary / header parse, see storage.js) always
    win. Only when the server could not measure the file — a local-driver video,
@@ -40,28 +70,29 @@ r.post('/auth/register',authLimiter,wrap(async(req,res)=>{
  if(password.length<8) fail(400,'Password must be at least 8 characters');
  const exists=await query('SELECT 1 FROM users WHERE username=$1 OR email=$2',[username,email]);
  if(exists.rows.length) fail(409,'Username or email already in use');
- const u={id:id(),username,email,display_name:str(req.body.display_name||username,60),bio:str(req.body.bio,300),avatar_url:null};
- await query('INSERT INTO users(id,username,email,password_hash,display_name,bio) VALUES($1,$2,$3,$4,$5,$6)',
-  [u.id,username,email,await bcrypt.hash(password,12),u.display_name,u.bio]);
- res.status(201).json({user:publicUser(u),...(await issueTokens(u))}); }));
+ const u={id:id(),username,email,display_name:str(req.body.display_name||username,60),bio:str(req.body.bio,300),avatar_url:null,
+  birth_year:null,gender:null,country:null,...demoFields(req.body)}; // demographics optional at signup too
+ await query('INSERT INTO users(id,username,email,password_hash,display_name,bio,birth_year,gender,country) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+  [u.id,username,email,await bcrypt.hash(password,12),u.display_name,u.bio,u.birth_year,u.gender,u.country]);
+ res.status(201).json({user:{...publicUser(u),...privateDemo(u)},...(await issueTokens(u))}); }));
 r.post('/auth/login',authLimiter,wrap(async(req,res)=>{
  const login=str(req.body.username||req.body.email||req.body.login,254).toLowerCase();
  const {rows}=await query('SELECT * FROM users WHERE username=$1 OR email=$1',[login]); const u=rows[0];
  if(!u||!(await bcrypt.compare(String(req.body.password||''),u.password_hash))) fail(401,'Wrong username/email or password');
- res.json({user:publicUser(u),...(await issueTokens(u))}); }));
+ res.json({user:{...publicUser(u),...privateDemo(u)},...(await issueTokens(u))}); }));
 r.post('/auth/refresh',wrap(async(req,res)=>{
  const hash=crypto.createHash('sha256').update(String(req.body.refresh_token||'')).digest('hex');
  const {rows}=await query(`SELECT t.*,u.username FROM refresh_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at>now()`,[hash]);
  if(!rows[0]) fail(401,'Invalid refresh token');
  await query('UPDATE refresh_tokens SET revoked_at=now() WHERE id=$1',[rows[0].id]); // rotation
  const u=(await query('SELECT * FROM users WHERE id=$1',[rows[0].user_id])).rows[0];
- res.json({user:publicUser(u),...(await issueTokens(u))}); }));
+ res.json({user:{...publicUser(u),...privateDemo(u)},...(await issueTokens(u))}); }));
 r.post('/auth/logout',auth,wrap(async(req,res)=>{
  if(req.body.refresh_token){const h=crypto.createHash('sha256').update(String(req.body.refresh_token)).digest('hex');
   await query('UPDATE refresh_tokens SET revoked_at=now() WHERE token_hash=$1 AND user_id=$2',[h,req.user.id]);}
  res.json({ok:true}); }));
 r.get('/auth/me',auth,wrap(async(req,res)=>{ const u=await userByUsername(req.user.username,req.user.id); if(!u)fail(404,'User not found');
- res.json({user:{...publicUser(u),email:u.email}}); }));
+ res.json({user:{...publicUser(u),email:u.email,...privateDemo(u)}}); }));
 r.post('/auth/change-password',auth,wrap(async(req,res)=>{
  const u=(await query('SELECT * FROM users WHERE id=$1',[req.user.id])).rows[0];
  if(!(await bcrypt.compare(String(req.body.current_password||''),u.password_hash))) fail(401,'Current password is wrong');
@@ -78,14 +109,40 @@ r.get('/users/:username',optionalAuth,wrap(async(req,res)=>{ const u=await userB
 r.patch('/users/me/profile',auth,upload.single('avatar'),wrap(async(req,res)=>{
  let avatar; if(req.file){ if(!req.file.mimetype.startsWith('image/'))fail(400,'Avatar must be an image'); avatar=(await saveMedia(req.file,'chaosgram/avatars')).url; }
  const cur=(await query('SELECT * FROM users WHERE id=$1',[req.user.id])).rows[0];
- await query('UPDATE users SET display_name=$1,bio=$2,avatar_url=$3,updated_at=now() WHERE id=$4',
+ const demo=demoFields(req.body); // absent = untouched, ''/null = cleared
+ await query('UPDATE users SET display_name=$1,bio=$2,avatar_url=$3,birth_year=$4,gender=$5,country=$6,updated_at=now() WHERE id=$7',
   [req.body.display_name!==undefined?str(req.body.display_name,60):cur.display_name,
-   req.body.bio!==undefined?str(req.body.bio,300):cur.bio, avatar||cur.avatar_url,cur.id]);
- res.json({user:publicUser(await userByUsername(cur.username,cur.id))}); }));
+   req.body.bio!==undefined?str(req.body.bio,300):cur.bio, avatar||cur.avatar_url,
+   demo.birth_year!==undefined?demo.birth_year:cur.birth_year,
+   demo.gender!==undefined?demo.gender:cur.gender,
+   demo.country!==undefined?demo.country:cur.country, cur.id]);
+ const u=await userByUsername(cur.username,cur.id);
+ res.json({user:{...publicUser(u),...privateDemo(u)}}); }));
+/* A post_id the client attributes an action to, kept only if that post really
+   belongs to the user in question -- anything else becomes NULL rather than
+   an error, so a stale id never blocks a follow or a profile open. */
+async function ownPostId(postId,userId){ if(!postId)return null;
+ return (await query('SELECT id FROM posts WHERE id=$1 AND user_id=$2',[String(postId),userId])).rows[0]?.id||null; }
 r.post('/users/:username/follow',auth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
  if(t.id===req.user.id)fail(400,'You cannot follow yourself');
- const x=await query('INSERT INTO follows(follower_id,following_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING 1',[req.user.id,t.id]);
+ // Optional body.post_id: the post/reel this follow came from (insights).
+ // Written on insert only -- following again while already following keeps
+ // the original attribution.
+ const src=await ownPostId(req.body?.post_id,t.id);
+ const x=await query('INSERT INTO follows(follower_id,following_id,source_post_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING 1',[req.user.id,t.id,src]);
  if(x.rows.length) await notify(t.id,req.user.id,'follow'); res.json({ok:true,is_following:true}); }));
+/* Profile visit (insights). Body: {post_id?} -- the post the visitor tapped
+   through from, dropped to NULL if it is not this profile's post. Self-visits
+   never count, and the same visitor+profile+post counts at most once an hour
+   (the same debounce as views), so bouncing in and out cannot inflate it. */
+r.post('/users/:username/visit',auth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
+ if(t.id===req.user.id) return res.json({ok:true,counted:false});
+ const pid=await ownPostId(req.body?.post_id,t.id);
+ const recent=await query(`SELECT 1 FROM profile_visits WHERE visitor_id=$1 AND profile_user_id=$2
+   AND post_id IS NOT DISTINCT FROM $3 AND created_at>now()-interval '1 hour' LIMIT 1`,[req.user.id,t.id,pid]);
+ if(recent.rows.length) return res.json({ok:true,counted:false});
+ await query('INSERT INTO profile_visits(id,visitor_id,profile_user_id,post_id) VALUES($1,$2,$3,$4)',[id(),req.user.id,t.id,pid]);
+ res.json({ok:true,counted:true}); }));
 r.delete('/users/:username/follow',auth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
  await query('DELETE FROM follows WHERE follower_id=$1 AND following_id=$2',[req.user.id,t.id]); res.json({ok:true,is_following:false}); }));
 for(const [name,cond] of [['followers','f.following_id=$1 AND u.id=f.follower_id'],['following','f.follower_id=$1 AND u.id=f.following_id']])
@@ -141,7 +198,11 @@ r.delete('/posts/:id',auth,wrap(async(req,res)=>{ const x=await query('DELETE FR
 
 /* Likes / saves / comments */
 r.post('/posts/:id/like',auth,wrap(async(req,res)=>{ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
- const x=await query('INSERT INTO likes(user_id,post_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING 1',[req.user.id,p.id]);
+ // Optional body.video_progress (0..1): where in the video the like happened,
+ // for insights. Clamped, NULL when the client does not know (photo, grid),
+ // and written on insert only -- a repeat like keeps the first position.
+ const x=await query('INSERT INTO likes(user_id,post_id,video_progress) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING 1',
+  [req.user.id,p.id,progressOrNull(req.body?.video_progress)]);
  if(x.rows.length)await notify(p.user_id,req.user.id,'like',p.id);
  res.json({ok:true,liked_by_me:true,likes_count:(await getPost(p.id,req.user.id)).likes_count}); }));
 r.delete('/posts/:id/like',auth,wrap(async(req,res)=>{ await query('DELETE FROM likes WHERE user_id=$1 AND post_id=$2',[req.user.id,req.params.id]);
@@ -188,14 +249,135 @@ r.post('/posts/:id/share',auth,wrap(async(req,res)=>{
    hour old; a row comes back exactly when this call counts, so concurrent
    calls cannot double-count either. No fake numbers: posts.view_count moves
    only here. Own posts count too, under the same hourly debounce. */
-r.post('/posts/:id/view',auth,wrap(async(req,res)=>{ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
+/* Body: {source?} -- the page it played/opened on (reels, explore, profile,
+   home, posts, detail; anything else is 'unknown'). A post_view_events row
+   is written ONLY when the view counts, so events and view_count increments
+   stay 1:1, with is_follower snapshotted now (postSelect's is_following for
+   this viewer; the author's own view is included as a non-follower, since
+   nobody can follow themselves). The response is unchanged. */
+r.post('/posts/:id/view',auth,wrap(async(req,res)=>{ const p=await getPost(req.params.id,req.user.id); if(!p)fail(404,'Post not found');
  const x=await query(`INSERT INTO post_views(user_id,post_id) VALUES($1,$2)
    ON CONFLICT (user_id,post_id) DO UPDATE SET viewed_at=now()
    WHERE post_views.viewed_at<=now()-interval '1 hour' RETURNING 1`,[req.user.id,p.id]);
  let count=+p.view_count;
  if(x.rows.length){ const u=await query('UPDATE posts SET view_count=view_count+1 WHERE id=$1 RETURNING view_count',[p.id]);
-   count=u.rows.length?+u.rows[0].view_count:count+1; }
+   count=u.rows.length?+u.rows[0].view_count:count+1;
+   if(u.rows.length) await query('INSERT INTO post_view_events(id,post_id,user_id,source,is_follower) VALUES($1,$2,$3,$4,$5)',
+    [id(),p.id,req.user.id,viewSource(req.body?.source),!!p.is_following]); }
  res.json({ok:true,counted:!!x.rows.length,views_count:count,view_count:count}); }));
+/* Watch session report. Body: {session_id, watched_seconds, max_progress,
+   duration_seconds, source} -- cumulative seconds actually playing and the
+   furthest point reached (0..1). The player may report the same session_id
+   as often as it likes; each report upserts that one row. watched_seconds
+   and max_progress only ever move forward (GREATEST), so a late/out-of-order
+   report cannot shrink a session, and a 0 duration never erases a known one.
+   A session_id already owned by another user/post is a 409, never an update
+   of somebody else's session. */
+r.post('/posts/:id/watch',auth,wrap(async(req,res)=>{
+ const sid=String(req.body?.session_id??'').trim();
+ if(!sid||sid.length>128) fail(400,'session_id is required (max 128 characters)');
+ const p=(await query('SELECT id FROM posts WHERE id=$1',[req.params.id])).rows[0]; if(!p)fail(404,'Post not found');
+ const x=await query(`INSERT INTO post_watch_sessions(id,post_id,user_id,source,watched_seconds,max_progress,duration_seconds)
+   VALUES($1,$2,$3,$4,$5,$6,$7)
+   ON CONFLICT (id) DO UPDATE SET
+    watched_seconds=GREATEST(post_watch_sessions.watched_seconds,EXCLUDED.watched_seconds),
+    max_progress=GREATEST(post_watch_sessions.max_progress,EXCLUDED.max_progress),
+    duration_seconds=CASE WHEN EXCLUDED.duration_seconds>0 THEN EXCLUDED.duration_seconds
+                          ELSE post_watch_sessions.duration_seconds END,
+    source=CASE WHEN post_watch_sessions.source='unknown' THEN EXCLUDED.source
+                ELSE post_watch_sessions.source END,
+    updated_at=now()
+   WHERE post_watch_sessions.user_id=EXCLUDED.user_id AND post_watch_sessions.post_id=EXCLUDED.post_id
+   RETURNING id`,
+  [sid,p.id,req.user.id,viewSource(req.body?.source),clampNum(req.body?.watched_seconds,86400),
+   clampNum(req.body?.max_progress,1),clampNum(req.body?.duration_seconds,86400)]);
+ if(!x.rows.length) fail(409,'session_id already belongs to another session');
+ res.json({ok:true}); }));
+/* Audience aggregates over a post's distinct viewers (post_views), from the
+   optional demographics those viewers declared themselves. Aggregates ONLY --
+   no individual ever leaves this function -- and a dimension is withheld
+   entirely (empty array, just its sample size) until at least 3 viewers
+   supplied it, so a post seen by two friends cannot be read backwards into
+   "who are they". 'prefer_not' and missing values count toward no gender
+   sample; under-13 birth years count toward no age sample. Age is by year
+   alone (this year - birth_year), the honest precision of what was asked.
+   Country is free text, so it is grouped case-insensitively and the top 5
+   are returned. */
+async function audienceFor(postId){
+ const rows=(await query(`SELECT u.birth_year,u.gender,u.country FROM post_views v
+   JOIN users u ON u.id=v.user_id WHERE v.post_id=$1`,[postId])).rows;
+ const year=new Date().getFullYear();
+ const buckets=[['13-17',13,17],['18-24',18,24],['25-34',25,34],['35-44',35,44],
+  ['45-54',45,54],['55-64',55,64],['65+',65,Infinity]];
+ const ageCounts=buckets.map(()=>0),countries=new Map(),genders={woman:0,man:0,other:0};
+ let age_sample=0,country_sample=0,gender_sample=0;
+ for(const u of rows){
+  if(u.birth_year!=null){ const age=year-+u.birth_year;
+   const i=buckets.findIndex(([,lo,hi])=>age>=lo&&age<=hi);
+   if(i>=0){ ageCounts[i]++; age_sample++; } }
+  if(u.country){ country_sample++; const k=u.country.toLowerCase();
+   const e=countries.get(k)||{label:u.country,count:0}; e.count++; countries.set(k,e); }
+  if(Object.hasOwn(genders,u.gender)){ genders[u.gender]++; gender_sample++; } }
+ return {sample:rows.length,
+  age:age_sample>=3?buckets.map(([label],i)=>({label,count:ageCounts[i]})):[], age_sample,
+  country:country_sample>=3?[...countries.values()]
+   .sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label)).slice(0,5):[], country_sample,
+  gender:gender_sample>=3?[{label:'Women',count:genders.woman},{label:'Men',count:genders.man},
+   {label:'Other',count:genders.other}]:[], gender_sample}; }
+/* Insights for ONE of the signed-in user's own posts/reels. Someone else's
+   post and a post that does not exist are the same 404, so this leaks
+   nothing about other people's numbers. Every figure is tracked data:
+   views is the all-time posts.view_count, while view_events/sources/the
+   follower split only cover views since migration 006 -- legacy_views is
+   the honest remainder (views counted before event tracking, whose page and
+   time nobody recorded), never back-filled with invented events.
+   retention[i] = % of watch sessions that reached at least i/20 of the
+   video (21 points, 0%..100%, so [0] is 100 whenever a session exists);
+   [] when nothing has been watched yet. skip_rate = % of sessions that
+   watched under 3 seconds. like_events carry the like's video position
+   when the client knew it, else progress:null. Rates the UI derives
+   (likes/views etc.) are deliberately left to the frontend. Event lists are
+   capped at the first 5000; every total beside them is uncapped. */
+r.get('/posts/:id/insights',auth,wrap(async(req,res)=>{ const p=await getPost(req.params.id,req.user.id);
+ if(!p||p.user_id!==req.user.id) fail(404,'Post not found');
+ const iso=v=>v instanceof Date?v.toISOString():v, r1=n=>Math.round(n*10)/10;
+ const totals=(await query(`SELECT
+   (SELECT count(DISTINCT user_id) FROM post_views WHERE post_id=$1)::int viewers,
+   (SELECT count(*) FROM follows WHERE source_post_id=$1)::int follows,
+   (SELECT count(*) FROM profile_visits WHERE post_id=$1)::int profile_visits,
+   (SELECT count(*) FROM post_view_events WHERE post_id=$1)::int events,
+   (SELECT count(*) FROM post_view_events WHERE post_id=$1 AND is_follower)::int follower_views,
+   (SELECT count(*) FROM post_watch_sessions WHERE post_id=$1)::int watch_sessions,
+   (SELECT count(*) FROM post_watch_sessions WHERE post_id=$1 AND watched_seconds<3)::int skips,
+   COALESCE((SELECT avg(watched_seconds) FROM post_watch_sessions WHERE post_id=$1),0) avg_watch_seconds,
+   COALESCE((SELECT max(duration_seconds) FROM post_watch_sessions WHERE post_id=$1),0) duration_seconds`,
+  [p.id])).rows[0];
+ const view_events=(await query(`SELECT created_at,source,is_follower FROM post_view_events
+   WHERE post_id=$1 ORDER BY created_at,id LIMIT 5000`,[p.id])).rows
+  .map(e=>({at:iso(e.created_at),source:e.source,is_follower:!!e.is_follower}));
+ const sources=(await query(`SELECT source,count(*)::int count FROM post_view_events
+   WHERE post_id=$1 GROUP BY source ORDER BY count DESC,source`,[p.id])).rows
+  .map(s=>({source:s.source,count:+s.count}));
+ const like_events=(await query(`SELECT created_at,video_progress FROM likes
+   WHERE post_id=$1 ORDER BY created_at,user_id LIMIT 5000`,[p.id])).rows
+  .map(l=>({at:iso(l.created_at),progress:l.video_progress==null?null:+l.video_progress}));
+ const sessions=+totals.watch_sessions;
+ const retention=sessions?(await query(`SELECT i,count(s.id)::int cnt FROM generate_series(0,20) i
+    LEFT JOIN post_watch_sessions s ON s.post_id=$1 AND s.max_progress>=i/20.0
+    GROUP BY i ORDER BY i`,[p.id])).rows.map(x=>r1(+x.cnt/sessions*100)):[];
+ const views=+(p.view_count||0);
+ res.json({insights:{
+  post:shapePost(p), views, viewers:+totals.viewers,
+  avg_watch_seconds:Math.round(+totals.avg_watch_seconds*100)/100, watch_sessions:sessions,
+  follows:+totals.follows, profile_visits:+totals.profile_visits,
+  likes:+p.likes_count, comments:+p.comments_count, reposts:+p.reposts_count,
+  shares:+(p.shares_count||0), saves:+p.saves_count,
+  created_at:iso(p.created_at), view_events,
+  legacy_views:Math.max(0,views-+totals.events), sources,
+  follower_views:+totals.follower_views, non_follower_views:+totals.events-+totals.follower_views,
+  retention, skip_rate:sessions?r1(+totals.skips/sessions*100):0,
+  like_events, duration_seconds:+totals.duration_seconds,
+  audience:await audienceFor(p.id) }}); }));
 r.get('/posts/:id/comments',optionalAuth,wrap(async(req,res)=>{ const {rows}=await query(
  `SELECT c.*,u.username,u.display_name,u.avatar_url,u.is_verified FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=$1 ORDER BY c.created_at`,[req.params.id]);
  res.json({comments:rows}); }));

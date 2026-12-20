@@ -241,6 +241,110 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('views_count number on every feed/explore item',
     (await call('GET','/feed',{token:A})).j.posts.every(x=>typeof x.views_count==='number')&&
     (await call('GET','/explore')).j.items.every(x=>typeof x.views_count==='number'&&x.views_count===x.view_count));
+  // Insights (migration 006): tracked events only, owner only, private demographics
+  const Y=new Date().getFullYear();
+  const mkUser=async(username,demo)=>(await call('POST','/auth/register',
+    {body:{username,email:username+'@example.com',password:'password123',...demo}}));
+  let cU=await mkUser('c.viewer',{birth_year:Y-20,gender:'woman',country:'Pakistan'});
+  let dU=await mkUser('d.viewer',{birth_year:Y-22,gender:'woman',country:'pakistan'});
+  let eU=await mkUser('e.viewer',{birth_year:Y-30,gender:'man',country:'India'});
+  const C=cU.j.access_token,D=dU.j.access_token,E=eU.j.access_token;
+  ok('register accepts optional demographics, returned to self',
+    cU.s===201&&cU.j.user.birth_year===Y-20&&cU.j.user.gender==='woman'&&cU.j.user.country==='Pakistan');
+  ok('demographics default null',(await call('GET','/auth/me',{token:A})).j.user.birth_year===null);
+  let pubC=(await call('GET','/users/c.viewer',{token:A})).j.user;
+  ok('public profile never exposes demographics',
+    !('birth_year' in pubC)&&!('gender' in pubC)&&!('country' in pubC)&&
+    (await call('GET','/search?q=c.viewer')).j.users.every(x=>!('birth_year' in x)&&!('country' in x))&&
+    (await call('GET','/users/search?q=viewer')).j.users.every(x=>!('gender' in x)));
+  ok('auth/me includes own demographics',(await call('GET','/auth/me',{token:C})).j.user.country==='Pakistan');
+  let ins=await call('POST','/reels',{token:B,form:up(mp4,'video/mp4','ins.mp4',{caption:'Insights reel',media_width:1080,media_height:1920})});
+  const insId=ins.j.post.id;
+  await call('POST','/users/ali.frames/follow',{token:C,body:{post_id:insId}}); // follower, attributed to this reel
+  let iv1=await call('POST',`/posts/${insId}/view`,{token:C,body:{source:'reels'}});
+  ok('view response unchanged + counted',iv1.j.counted===true&&iv1.j.views_count===1&&iv1.j.view_count===1);
+  await call('POST',`/posts/${insId}/view`,{token:D,body:{source:'explore'}});
+  await call('POST',`/posts/${insId}/view`,{token:E,body:{source:'nonsense'}}); // -> unknown, never an error
+  ok('debounced view writes no event',(await call('POST',`/posts/${insId}/view`,{token:C,body:{source:'home'}})).j.counted===false);
+  await db.query('UPDATE posts SET view_count=view_count+7 WHERE id=$1',[insId]); // views from before 006
+  ok('watch needs session_id',(await call('POST',`/posts/${insId}/watch`,{token:C,body:{watched_seconds:5}})).s===400);
+  ok('watch unknown post 404',(await call('POST','/posts/nope/watch',{token:C,body:{session_id:'x1'}})).s===404);
+  const watch=(token,body)=>call('POST',`/posts/${insId}/watch`,{token,body});
+  ok('watch session', (await watch(C,{session_id:'sess-c',watched_seconds:12,max_progress:0.5,duration_seconds:30,source:'reels'})).j.ok===true);
+  await watch(C,{session_id:'sess-c',watched_seconds:5,max_progress:0.8,duration_seconds:0}); // out of order: must not shrink
+  await watch(D,{session_id:'sess-d',watched_seconds:1,max_progress:0.05,duration_seconds:30,source:'explore'});
+  await watch(E,{session_id:'sess-e',watched_seconds:30,max_progress:1,duration_seconds:30});
+  ok('session_id of another user 409',(await watch(D,{session_id:'sess-c',watched_seconds:99,max_progress:1})).s===409);
+  await call('POST',`/posts/${dimId}/watch`,{token:C,body:{session_id:'sess-clamp',watched_seconds:999999,max_progress:5,duration_seconds:-4,source:'bogus'}});
+  let clamped=(await db.query("SELECT * FROM post_watch_sessions WHERE id='sess-clamp'")).rows[0];
+  ok('watch numbers clamped, source unknown',
+    +clamped.watched_seconds===86400&&+clamped.max_progress===1&&+clamped.duration_seconds===0&&clamped.source==='unknown');
+  let vis=await call('POST','/users/ali.frames/visit',{token:C,body:{post_id:insId}});
+  ok('profile visit attributed',vis.j.ok===true&&vis.j.counted===true);
+  ok('profile visit debounced an hour',(await call('POST','/users/ali.frames/visit',{token:C,body:{post_id:insId}})).j.counted===false);
+  ok('self visit ignored',(await call('POST','/users/ali.frames/visit',{token:B,body:{post_id:insId}})).j.counted===false);
+  ok('visit with a post that is not theirs still counts, unattributed',
+    (await call('POST','/users/ali.frames/visit',{token:D,body:{post_id:'nope'}})).j.counted===true);
+  ok('visit unknown user 404',(await call('POST','/users/nobody_here/visit',{token:C})).s===404);
+  await call('POST','/users/ali.frames/follow',{token:E,body:{post_id:'nope'}}); // after viewing: no attribution
+  await call('POST',`/posts/${insId}/like`,{token:C,body:{video_progress:0.42}});
+  await call('POST',`/posts/${insId}/like`,{token:C,body:{video_progress:0.9}}); // repeat keeps the first position
+  await call('POST',`/posts/${insId}/like`,{token:D});
+  await call('POST',`/posts/${insId}/like`,{token:E,body:{video_progress:1.7}});
+  await call('POST',`/posts/${insId}/comments`,{token:C,body:{body:'Insights comment'}});
+  await call('POST',`/posts/${insId}/save`,{token:C});
+  await call('POST',`/posts/${insId}/repost`,{token:C});
+  await call('POST',`/posts/${insId}/share`,{token:C}); await call('POST',`/posts/${insId}/share`,{token:D});
+  ok('insights needs auth 401',(await call('GET',`/posts/${insId}/insights`)).s===401);
+  ok('insights of someone else 404, same as missing',
+    (await call('GET',`/posts/${insId}/insights`,{token:C})).s===404&&
+    (await call('GET','/posts/nope/insights',{token:B})).s===404);
+  let I=(await call('GET',`/posts/${insId}/insights`,{token:B})).j.insights;
+  ok('insights post+views+viewers+legacy',I.post.id===insId&&I.views===10&&I.viewers===3&&I.legacy_views===7&&!!I.created_at);
+  ok('insights view events asc with source+follower snapshot',
+    I.view_events.length===3&&I.view_events[0].source==='reels'&&I.view_events[0].is_follower===true&&
+    I.view_events[1].source==='explore'&&I.view_events[2].source==='unknown'&&!!I.view_events[0].at);
+  ok('insights sources+follower split (events only)',
+    I.sources.length===3&&I.sources.every(x=>x.count===1)&&I.follower_views===1&&I.non_follower_views===2);
+  ok('insights watch totals',I.watch_sessions===3&&I.avg_watch_seconds===14.33&&I.duration_seconds===30&&I.skip_rate===33.3);
+  ok('insights retention 21 points',I.retention.length===21&&I.retention[0]===100&&
+    I.retention[10]===66.7&&I.retention[16]===66.7&&I.retention[20]===33.3);
+  ok('insights follows+profile visits attributed to the post',I.follows===1&&I.profile_visits===1);
+  ok('insights engagement counts',I.likes===3&&I.comments===1&&I.reposts===1&&I.shares===2&&I.saves===1);
+  ok('like events with progress / null / clamped',
+    I.like_events.length===3&&I.like_events[0].progress===0.42&&I.like_events[1].progress===null&&
+    I.like_events[2].progress===1&&I.like_events.every(x=>!!x.at));
+  ok('audience sample+age buckets',I.audience.sample===3&&I.audience.age_sample===3&&
+    I.audience.age.length===7&&I.audience.age.find(x=>x.label==='18-24').count===2&&
+    I.audience.age.find(x=>x.label==='25-34').count===1&&I.audience.age.find(x=>x.label==='65+').count===0);
+  ok('audience country grouped case-insensitively, top first',
+    I.audience.country_sample===3&&I.audience.country[0].count===2&&I.audience.country[1].label==='India');
+  ok('audience gender',I.audience.gender_sample===3&&
+    I.audience.gender.map(x=>x.label+':'+x.count).join()=== 'Women:2,Men:1,Other:0');
+  // Under 3 viewers per dimension: withheld, and nothing watched yet
+  let small=await call('POST','/reels',{token:B,form:up(mp4,'video/mp4','s.mp4',{caption:'Small reel'})});
+  const smallId=small.j.post.id;
+  await call('POST',`/posts/${smallId}/view`,{token:C,body:{source:'reels'}});
+  await call('POST',`/posts/${smallId}/view`,{token:D,body:{source:'reels'}});
+  let S=(await call('GET',`/posts/${smallId}/insights`,{token:B})).j.insights;
+  ok('audience withheld under 3, sample sizes still shown',
+    S.audience.sample===2&&S.audience.age_sample===2&&S.audience.age.length===0&&
+    S.audience.country.length===0&&S.audience.gender.length===0);
+  ok('no watch sessions -> empty retention, zeroes',
+    S.retention.length===0&&S.skip_rate===0&&S.avg_watch_seconds===0&&S.watch_sessions===0&&S.duration_seconds===0&&S.legacy_views===0);
+  // Profile PATCH demographics: set, leave alone, clear, reject nonsense
+  let patched=await call('PATCH','/users/me/profile',{token:A,body:{birth_year:Y-40,gender:'man',country:'Pakistan'}});
+  ok('patch demographics, returned to self',patched.j.user.birth_year===Y-40&&patched.j.user.gender==='man'&&patched.j.user.country==='Pakistan');
+  ok('patch without demographics leaves them alone',
+    (await call('PATCH','/users/me/profile',{token:A,body:{bio:'Still here'}})).j.user.country==='Pakistan');
+  ok('others still cannot see them',!('country' in (await call('GET','/users/ammar_test',{token:C})).j.user));
+  let cleared=await call('PATCH','/users/me/profile',{token:A,body:{birth_year:'',gender:'',country:''}});
+  ok('empty clears demographics',cleared.j.user.birth_year===null&&cleared.j.user.gender===null&&cleared.j.user.country===null);
+  ok('prefer_not accepted',(await call('PATCH','/users/me/profile',{token:A,body:{gender:'prefer_not'}})).j.user.gender==='prefer_not');
+  ok('bad gender 400',(await call('PATCH','/users/me/profile',{token:A,body:{gender:'robot'}})).s===400);
+  ok('birth_year out of range 400',
+    (await call('PATCH','/users/me/profile',{token:A,body:{birth_year:1800}})).s===400&&
+    (await call('PATCH','/users/me/profile',{token:A,body:{birth_year:Y+5}})).s===400);
   console.log(`\n${n}/${n} tests PASS`);
  } finally { srv.close(); await close(); }
 })().catch(e=>{console.error('TEST FAILURE',e);process.exit(1);});
