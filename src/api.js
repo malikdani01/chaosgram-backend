@@ -162,13 +162,13 @@ r.post('/posts/:id/share',auth,wrap(async(req,res)=>{
  const x=await query('UPDATE posts SET shares_count=shares_count+1 WHERE id=$1 RETURNING shares_count',[req.params.id]); // atomic increment
  if(!x.rows.length)fail(404,'Post not found'); res.json({ok:true,shares_count:+x.rows[0].shares_count}); }));
 r.get('/posts/:id/comments',optionalAuth,wrap(async(req,res)=>{ const {rows}=await query(
- `SELECT c.*,u.username,u.display_name,u.avatar_url FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=$1 ORDER BY c.created_at`,[req.params.id]);
+ `SELECT c.*,u.username,u.display_name,u.avatar_url,u.is_verified FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=$1 ORDER BY c.created_at`,[req.params.id]);
  res.json({comments:rows}); }));
 r.post('/posts/:id/comments',auth,wrap(async(req,res)=>{ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
  const body=str(req.body.body||req.body.text,2200); if(!body)fail(400,'Comment is empty'); const cid=id();
  await query('INSERT INTO comments(id,user_id,post_id,body) VALUES($1,$2,$3,$4)',[cid,req.user.id,p.id,body]);
  await notify(p.user_id,req.user.id,'comment',p.id,cid);
- const {rows}=await query(`SELECT c.*,u.username,u.avatar_url FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=$1`,[cid]);
+ const {rows}=await query(`SELECT c.*,u.username,u.avatar_url,u.is_verified FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=$1`,[cid]);
  res.status(201).json({comment:rows[0]}); }));
 r.delete('/comments/:id',auth,wrap(async(req,res)=>{ const x=await query('DELETE FROM comments WHERE id=$1 AND user_id=$2 RETURNING id',[req.params.id,req.user.id]);
  if(!x.rows.length)fail(404,'Comment not found or not yours'); res.json({ok:true}); }));
@@ -180,14 +180,14 @@ r.post('/stories',auth,upload.single('media'),wrap(async(req,res)=>{ if(!req.fil
   [sid,req.user.id,s.url,req.file.mimetype.startsWith('video/')?'video':'image',s.key,...mediaDims(s,req.body)]);
  res.status(201).json({story:(await query('SELECT * FROM stories WHERE id=$1',[sid])).rows[0]}); }));
 r.get('/stories',auth,wrap(async(req,res)=>{ const {rows}=await query(
- `SELECT s.id,s.user_id,s.media_url,s.media_type,s.media_width,s.media_height,s.created_at,s.expires_at,u.username,u.avatar_url FROM stories s JOIN users u ON u.id=s.user_id
+ `SELECT s.id,s.user_id,s.media_url,s.media_type,s.media_width,s.media_height,s.created_at,s.expires_at,u.username,u.avatar_url,u.is_verified FROM stories s JOIN users u ON u.id=s.user_id
   WHERE s.expires_at>now() AND (s.user_id=$1 OR s.user_id IN (SELECT following_id FROM follows WHERE follower_id=$1)) ORDER BY s.created_at DESC`,[req.user.id]);
  res.json({stories:rows}); }));
 r.delete('/stories/:id',auth,wrap(async(req,res)=>{ await query('DELETE FROM stories WHERE id=$1 AND user_id=$2',[req.params.id,req.user.id]); res.json({ok:true}); }));
 
 /* Inbox / messages (REST polling v1; WebSocket is a later upgrade) */
 r.get('/conversations',auth,wrap(async(req,res)=>{ const {rows}=await query(
- `SELECT c.id,c.updated_at,u.id AS other_id,u.username,u.display_name,u.avatar_url,
+ `SELECT c.id,c.updated_at,u.id AS other_id,u.username,u.display_name,u.avatar_url,u.is_verified,
   (SELECT body FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) last_message,
   (SELECT created_at FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) last_message_at,
   (SELECT count(*) FROM messages m WHERE m.conversation_id=c.id AND m.sender_id<>$1 AND (me.last_read_at IS NULL OR m.created_at>me.last_read_at))::int unread_count
@@ -219,7 +219,7 @@ r.post('/conversations/:id/read',auth,wrap(async(req,res)=>{ await member(req);
 
 /* Notifications */
 r.get('/notifications',auth,wrap(async(req,res)=>{ const {rows}=await query(
- `SELECT n.*,u.username AS actor_username,u.display_name AS actor_name,u.avatar_url AS actor_avatar,p.media_url AS post_media_url
+ `SELECT n.*,u.username AS actor_username,u.display_name AS actor_name,u.avatar_url AS actor_avatar,u.is_verified AS actor_verified,p.media_url AS post_media_url
   FROM notifications n JOIN users u ON u.id=n.actor_id LEFT JOIN posts p ON p.id=n.post_id
   WHERE n.user_id=$1 ORDER BY n.created_at DESC LIMIT 100`,[req.user.id]);
  res.json({notifications:rows,unread_count:rows.filter(x=>!x.is_read).length}); }));

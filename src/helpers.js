@@ -2,7 +2,7 @@ const crypto=require('crypto'), jwt=require('jsonwebtoken'), {query}=require('./
 const id=()=>crypto.randomUUID();
 const fail=(status,msg)=>{throw Object.assign(new Error(msg),{status})};
 const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
-function publicUser(u){ if(!u)return null; return {id:u.id,username:u.username,display_name:u.display_name,bio:u.bio,avatar_url:u.avatar_url,created_at:u.created_at,
+function publicUser(u){ if(!u)return null; return {id:u.id,username:u.username,display_name:u.display_name,bio:u.bio,avatar_url:u.avatar_url,is_verified:!!u.is_verified,created_at:u.created_at,
  ...(u.posts_count!==undefined?{posts_count:+u.posts_count,followers_count:+u.followers_count,following_count:+u.following_count,is_following:!!u.is_following}:{})}; }
 function secret(){ const s=process.env.JWT_SECRET; if(!s||s.length<32){ if(process.env.NODE_ENV==='production') throw new Error('JWT_SECRET must be at least 32 chars'); return 'dev-only-chaosgram-secret-change-me-32chars';} return s;}
 async function issueTokens(user){
@@ -22,8 +22,9 @@ const page=req=>({limit:Math.min(Math.max(+req.query.limit||30,1),100),offset:Ma
 // $1 is always the viewer id ('' when anonymous, so every *_by_me is false).
 // shares_count and media_width/media_height are posts columns, so they arrive
 // via p.* in every list built on this (feed, reels, explore, search, profile,
-// saved, reposts) with no per-endpoint work.
-function postSelect(where){ return `SELECT p.*,u.username,u.display_name,u.avatar_url,
+// saved, reposts) with no per-endpoint work. author_verified (not
+// is_verified: the tick belongs to the author, not the post) rides along too.
+function postSelect(where){ return `SELECT p.*,u.username,u.display_name,u.avatar_url,u.is_verified AS author_verified,
  (SELECT count(*) FROM likes l WHERE l.post_id=p.id)::int AS likes_count,
  (SELECT count(*) FROM comments c WHERE c.post_id=p.id)::int AS comments_count,
  (SELECT count(*) FROM saves s WHERE s.post_id=p.id)::int AS saves_count,
@@ -34,7 +35,7 @@ function postSelect(where){ return `SELECT p.*,u.username,u.display_name,u.avata
  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=p.user_id) AS is_following
  FROM posts p JOIN users u ON u.id=p.user_id ${where}`; }
 function shapePost(p){ const {storage_key,...r}=p; r.view_count=+p.view_count; r.shares_count=+(p.shares_count||0);
- r.reposts_count=+(p.reposts_count||0); r.reposted_by_me=!!p.reposted_by_me;
+ r.reposts_count=+(p.reposts_count||0); r.reposted_by_me=!!p.reposted_by_me; r.author_verified=!!p.author_verified;
  // Natural pixel size: numbers, or null when unknown (pre-003 rows, unmeasured
  // uploads) — never 0/undefined, so the frontend can branch on null alone.
  r.media_width=p.media_width==null?null:+p.media_width;

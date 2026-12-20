@@ -1,0 +1,13 @@
+-- Chaosgram: verified accounts (blue tick next to the username)
+-- Idempotent-safe: safe to re-run by hand, though the boot migrator
+-- (src/db.js) records each filename in schema_migrations and runs it once.
+--
+-- Everyone starts unverified. There is deliberately NO seed/backfill here
+-- and no API endpoint that can set this — Ammar verifies an account himself
+-- in the database, e.g.:
+--   UPDATE users SET is_verified = true WHERE username = 'some.user';
+-- so nobody can verify themselves through the app, and a fresh deploy of
+-- this migration never grants a tick to anyone.
+-- NOT NULL + constant default: PostgreSQL 11+ adds this without rewriting
+-- the table, and the API can always return a real boolean (never null).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT false;

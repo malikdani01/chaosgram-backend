@@ -167,6 +167,37 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
     ok('unmeasured upload dims null',cn.width===null&&cn.height===null);
   } finally { global.fetch=realFetch;
     for(const k of ['STORAGE_DRIVER','CLOUDINARY_CLOUD_NAME','CLOUDINARY_API_KEY','CLOUDINARY_API_SECRET']) delete process.env[k]; }
+  // Verified tick (migration 004): default false, DB-only, present everywhere
+  ok('register is_verified false',a.j.user.is_verified===false&&b.j.user.is_verified===false);
+  let sneak=await call('POST','/auth/register',{body:{username:'sneaky.one',email:'s@example.com',password:'password123',is_verified:true}});
+  ok('register cannot self-verify',sneak.s===201&&sneak.j.user.is_verified===false);
+  ok('profile patch cannot self-verify',(await call('PATCH','/users/me/profile',{token:A,body:{is_verified:true}})).j.user.is_verified===false);
+  ok('me/profile is_verified false',(await call('GET','/auth/me',{token:A})).j.user.is_verified===false&&
+    (await call('GET','/users/ali.frames')).j.user.is_verified===false);
+  await call('POST',`/posts/${dimId}/save`,{token:A});
+  await call('POST',`/posts/${dimId}/comments`,{token:A,body:{body:'Plain reply'}});
+  ok('post author_verified false by default',(await call('GET',`/posts/${dimId}`)).j.post.author_verified===false);
+  await require('../src/db').query("UPDATE users SET is_verified=true WHERE username='ali.frames'");
+  ok('verified profile+search+users-search',(await call('GET','/users/ali.frames')).j.user.is_verified===true&&
+    (await call('GET','/search?q=ali')).j.users.find(x=>x.username==='ali.frames').is_verified===true&&
+    (await call('GET','/users/search?q=ali')).j.users.find(x=>x.username==='ali.frames').is_verified===true);
+  ok('author_verified in post/feed/reels/explore/profile posts',
+    (await call('GET',`/posts/${dimId}`)).j.post.author_verified===true&&
+    (await call('GET','/feed',{token:A})).j.posts.find(x=>x.id===dimId).author_verified===true&&
+    (await call('GET','/reels',{token:A})).j.reels.every(x=>x.author_verified===true)&&
+    (await call('GET','/explore')).j.items.find(x=>x.id===dimId).author_verified===true&&
+    (await call('GET','/users/ali.frames/posts')).j.posts.find(x=>x.id===dimId).author_verified===true&&
+    (await call('GET','/me/saved',{token:A})).j.posts.find(x=>x.id===dimId).author_verified===true);
+  let vc=await call('POST',`/posts/${dimId}/comments`,{token:B,body:{body:'Verified reply'}});
+  ok('comment create+list is_verified',vc.j.comment.is_verified===true&&
+    (await call('GET',`/posts/${dimId}/comments`)).j.comments.some(x=>x.username==='ali.frames'&&x.is_verified===true)&&
+    (await call('GET',`/posts/${dimId}/comments`)).j.comments.some(x=>x.username==='ammar_test'&&x.is_verified===false));
+  ok('stories+conversations is_verified',(await call('GET','/stories',{token:A})).j.stories.every(x=>x.is_verified===true)&&
+    (await call('GET','/conversations',{token:A})).j.conversations[0].is_verified===true&&
+    (await call('GET','/conversations',{token:B})).j.conversations[0].is_verified===false);
+  ok('notifications actor_verified present',(await call('GET','/notifications',{token:B})).j.notifications.every(x=>x.actor_verified===false));
+  ok('followers/following is_verified',(await call('GET','/users/ammar_test/following')).j.users[0].is_verified===true);
+  ok('login returns is_verified',(await call('POST','/auth/login',{body:{username:'ali.frames',password:'password123'}})).j.user.is_verified===true);
   console.log(`\n${n}/${n} tests PASS`);
  } finally { srv.close(); await close(); }
 })().catch(e=>{console.error('TEST FAILURE',e);process.exit(1);});
