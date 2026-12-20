@@ -87,6 +87,86 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('unlike',(await call('DELETE',`/posts/${pid}/like`,{token:A})).j.likes_count===0);
   ok('delete own comment',(await call('DELETE',`/comments/${c.j.comment.id}`,{token:A})).s===200);
   ok('delete own post',(await call('DELETE',`/posts/${pid}`,{token:B})).s===200);
+
+  // Media dimensions (migration 003). Real encoded files of known size, made
+  // once with Pillow and inlined: PNG 40x50, JPEG 64x36, the same JPEG with
+  // EXIF orientation 6 (landscape pixels a browser shows upright, 36x64),
+  // GIF 120x90, WebP lossy 200x150 / lossless 201x151 / alpha(VP8X) 202x152.
+  const {imageDimensions,saveMedia}=require('../src/storage');
+  const b64=s=>Buffer.from(s,'base64');
+  const png40=b64('iVBORw0KGgoAAAANSUhEUgAAACgAAAAyCAIAAACh0Q7HAAAANklEQVR42u3NQREAMAgAIF0Qk9j/jLUY+oAC5FTHhhdLxGKxWCwWi8VisVgsFovFYrFYLL4Qf3rjAYZPKPS3AAAAAElFTkSuQmCC');
+  const jpg64=b64('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAkAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDy6iiiv1Y8EKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigD/9k=');
+  const jpgExif=b64('/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAkAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDy6iiiv1Y8EKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigD/9k=');
+  const sz=(d,w,h)=>d&&d.width===w&&d.height===h;
+  ok('header parse png/jpeg/exif-rotated',sz(imageDimensions(png40),40,50)&&sz(imageDimensions(jpg64),64,36)&&sz(imageDimensions(jpgExif),36,64));
+  ok('header parse gif',sz(imageDimensions(b64('R0lGODdheABaAIAAAAAAAAAAACwAAAAAeABaAEAIqAABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izat3KtavXr2DDih1LtqzZs2jTql3Ltq3bt3Djyp1Lt67du3jz6t3Lt6/fv4ADCx5MuLDhw4gTK17MuLHjx5AjSy4aEAA7')),120,90));
+  ok('header parse webp lossy/lossless/alpha',
+    sz(imageDimensions(b64('UklGRogAAABXRUJQVlA4IHwAAABQCgCdASrIAJYAPm02mUmkIyKhIEgAgA2JaW7hdqlwAACg0ettouEthDVUmu20XCDIIaqk122i4QZBDVUmu20XCDIIaqk122i4QZBDVUmu20XCDIIaqk122iEAAP7+nz/+u8WlGv//sZv/no//PR/qRehuTb1HAAAAAAAA')),200,150)&&
+    sz(imageDimensions(b64('UklGRiQAAABXRUJQVlA4TBcAAAAvyIAlAAdQ2ipUq/8BAEX6/58i+p9SDQA=')),201,151)&&
+    sz(imageDimensions(b64('UklGRqwAAABXRUJQVlA4WAoAAAAQAAAAyQAAlwAAQUxQSAoAAAABB1DAiAhERP8DVlA4IHwAAABQCgCdASrKAJgAPm02mUmkIyKhIEgAgA2JaW7hdqlwAACg0ettouEthDVUmu20XCDIIaqk122i4QZBDVUmu20XCDIIaqk122i4QZBDVUmu20XCDIIaqk122iEAAP7+nz/+u8WlGv//sZv/no//PR/qRehuTb1HAAAAAAAA')),202,152));
+  ok('header parse unknown/truncated null',imageDimensions(Buffer.from('not media at all'))===null&&
+    imageDimensions(png40.subarray(0,16))===null&&imageDimensions(Buffer.alloc(0))===null);
+  const up=(buf,type,name,fields={})=>{const f=new FormData();f.append('media',new Blob([buf],{type}),name);
+    for(const [k,v] of Object.entries(fields))f.append(k,String(v));return f;};
+  const mp4=Buffer.from('fake mp4 bytes - the local driver cannot measure video');
+  // Client claims 999x111; the server measured the file itself, so it wins.
+  let dim=await call('POST','/posts',{token:B,form:up(png40,'image/png','p.png',{caption:'Dims png',media_width:999,media_height:111})});
+  ok('png dims server-measured in create',dim.s===201&&dim.j.post.media_width===40&&dim.j.post.media_height===50);
+  const dimId=dim.j.post.id;
+  let dimFeed=(await call('GET','/feed',{token:A})).j.posts.find(x=>x.id===dimId);
+  ok('dims in feed',dimFeed.media_width===40&&dimFeed.media_height===50);
+  ok('dims in explore+profile+single',
+    (await call('GET','/explore')).j.items.find(x=>x.id===dimId).media_height===50&&
+    (await call('GET','/users/ali.frames/posts')).j.posts.find(x=>x.id===dimId).media_width===40&&
+    (await call('GET',`/posts/${dimId}`)).j.post.media_width===40);
+  let dimJpg=await call('POST','/posts',{token:B,form:up(jpg64,'image/jpeg','p.jpg',{caption:'Dims jpg'})});
+  ok('jpeg dims',dimJpg.j.post.media_width===64&&dimJpg.j.post.media_height===36);
+  let dimExif=await call('POST','/posts',{token:B,form:up(jpgExif,'image/jpeg','phone.jpg',{caption:'Upright phone photo'})});
+  ok('exif-rotated jpeg display dims',dimExif.j.post.media_width===36&&dimExif.j.post.media_height===64);
+  // Video on the local driver: only the client knows the size.
+  let vid=await call('POST','/reels',{token:B,form:up(mp4,'video/mp4','clip.mp4',{caption:'Dims reel',media_width:1080,media_height:1920})});
+  ok('video client dims accepted',vid.s===201&&vid.j.post.media_type==='video'&&vid.j.post.media_width===1080&&vid.j.post.media_height===1920);
+  ok('video dims in reels feed',(await call('GET','/reels',{token:A})).j.reels.find(x=>x.id===vid.j.post.id).media_height===1920);
+  let vidMax=await call('POST','/reels',{token:B,form:up(mp4,'video/mp4','c.mp4',{media_width:20000,media_height:1})});
+  ok('client dims boundary 1..20000',vidMax.j.post.media_width===20000&&vidMax.j.post.media_height===1);
+  for(const [name,fields] of [['absurd',{media_width:20001,media_height:100}],['zero',{media_width:0,media_height:100}],
+      ['negative/fractional',{media_width:-5,media_height:'12.5'}],['half a pair',{media_width:720}],['none',{}]]){
+    let bad=await call('POST','/reels',{token:B,form:up(mp4,'video/mp4','c.mp4',fields)});
+    ok(`client dims ${name} -> nulls, upload still ok`,bad.s===201&&bad.j.post.media_width===null&&bad.j.post.media_height===null); }
+  let stDim=await call('POST','/stories',{token:B,form:up(png40,'image/png','s.png')});
+  ok('story dims in create',stDim.s===201&&stDim.j.story.media_width===40&&stDim.j.story.media_height===50);
+  let stVid=await call('POST','/stories',{token:B,form:up(mp4,'video/mp4','s.mp4',{media_width:720,media_height:1280})});
+  ok('story video client dims',stVid.j.story.media_width===720&&stVid.j.story.media_height===1280);
+  let storyList=(await call('GET','/stories',{token:A})).j.stories;
+  ok('dims in stories feed',storyList.find(x=>x.id===stDim.j.story.id).media_height===50&&
+    storyList.find(x=>x.id===stVid.j.story.id).media_width===720);
+  // A row from before migration 003: keys present, nulls, nothing breaks.
+  await require('../src/db').query('UPDATE posts SET media_width=NULL,media_height=NULL WHERE id=$1',[dimId]);
+  let legacy=(await call('GET',`/posts/${dimId}`)).j.post;
+  ok('legacy row dims null','media_width' in legacy&&legacy.media_width===null&&legacy.media_height===null);
+  // Cloudinary driver, with fetch stubbed: its width/height are what we store
+  // (videos included), EXIF rotation aside. No network, dummy env.
+  const realFetch=global.fetch; let cloudReply={};
+  Object.assign(process.env,{STORAGE_DRIVER:'cloudinary',CLOUDINARY_CLOUD_NAME:'test-cloud',
+    CLOUDINARY_API_KEY:'test-key',CLOUDINARY_API_SECRET:'test-secret'});
+  global.fetch=async()=>({ok:true,json:async()=>({secure_url:'https://example.test/x',public_id:'x',...cloudReply})});
+  try{
+    cloudReply={width:1080,height:1920};
+    let cv=await saveMedia({buffer:mp4,mimetype:'video/mp4',originalname:'c.mp4'},'chaosgram/reels');
+    ok('cloudinary video dims returned',cv.width===1080&&cv.height===1920&&cv.url==='https://example.test/x');
+    cloudReply={width:64,height:36}; // stored pixels of the EXIF-6 photo
+    let ce=await saveMedia({buffer:jpgExif,mimetype:'image/jpeg',originalname:'phone.jpg'},'chaosgram/posts');
+    ok('cloudinary exif photo corrected to display dims',ce.width===36&&ce.height===64);
+    cloudReply={width:800,height:600}; // disagrees without being a swap: Cloudinary wins
+    let cw=await saveMedia({buffer:png40,mimetype:'image/png',originalname:'p.png'},'chaosgram/posts');
+    ok('cloudinary dims preferred over header parse',cw.width===800&&cw.height===600);
+    cloudReply={}; // no dimensions in the response: header parse fills in
+    let cf=await saveMedia({buffer:png40,mimetype:'image/png',originalname:'p.png'},'chaosgram/posts');
+    ok('header parse fallback when cloudinary omits dims',cf.width===40&&cf.height===50);
+    let cn=await saveMedia({buffer:mp4,mimetype:'video/mp4',originalname:'c.mp4'},'chaosgram/reels');
+    ok('unmeasured upload dims null',cn.width===null&&cn.height===null);
+  } finally { global.fetch=realFetch;
+    for(const k of ['STORAGE_DRIVER','CLOUDINARY_CLOUD_NAME','CLOUDINARY_API_KEY','CLOUDINARY_API_SECRET']) delete process.env[k]; }
   console.log(`\n${n}/${n} tests PASS`);
  } finally { srv.close(); await close(); }
 })().catch(e=>{console.error('TEST FAILURE',e);process.exit(1);});

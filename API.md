@@ -22,9 +22,11 @@ Errors: `{ "error": "message" }` with proper HTTP status. Lists accept `?limit=&
 | GET | `/users/:username/followers` · `/following` | optional | `{users}` |
 
 ## Posts, reels, explore
-Post object: `id,kind(post|reel),media_url,media_type,caption,audio_label,view_count,created_at,username,display_name,avatar_url,likes_count,comments_count,saves_count,reposts_count,shares_count,liked_by_me,saved_by_me,reposted_by_me,is_following` (every `*_by_me` is `false` when anonymous; counts are numbers)
+Post object: `id,kind(post|reel),media_url,media_type,media_width,media_height,caption,audio_label,view_count,created_at,username,display_name,avatar_url,likes_count,comments_count,saves_count,reposts_count,shares_count,liked_by_me,saved_by_me,reposted_by_me,is_following` (every `*_by_me` is `false` when anonymous; counts are numbers)
 
-| POST | `/posts` | ✓ | multipart: file `media`, `caption`, `kind?`, `audio_label?` |
+**Media dimensions:** `media_width`/`media_height` are the media's natural *display* pixel size (numbers, or both `null` when unknown — never 0), present on every post/reel object (feed, reels, explore, search, profile, saved, reposts, single) and on stories, so the front-end can reserve `aspect-ratio: media_width / media_height` before the media loads and avoid layout jump; `null` means fall back to measuring on load / a default box (this includes everything uploaded before migration 003 — there is no backfill). The server measures uploads itself: Cloudinary's width/height in production (images and videos), otherwise the file header (PNG/JPEG/GIF/WebP, with JPEG EXIF orientation applied, so an upright phone photo reports upright dimensions). Only when the server cannot measure a file (e.g. local-driver video, HEIC) does it use optional client-sent `media_width`/`media_height` form fields — send the browser's `naturalWidth`/`naturalHeight` or `videoWidth`/`videoHeight` with every upload; they must be a whole-number pair within 1..20000, anything else is ignored (the upload still succeeds, dimensions stay `null`).
+
+| POST | `/posts` | ✓ | multipart: file `media`, `caption`, `kind?`, `audio_label?`, `media_width?`, `media_height?` (see dimensions above) |
 | POST | `/reels` | ✓ | same, kind=reel (video recommended) |
 | GET | `/feed` | ✓ | own + followed posts; `fallback:true` = latest posts when feed empty |
 | GET | `/reels` | optional | reels feed |
@@ -44,8 +46,8 @@ Post object: `id,kind(post|reel),media_url,media_type,caption,audio_label,view_c
 | DELETE | `/comments/:id` | ✓ | own only |
 
 ## Stories
-| POST | `/stories` | ✓ | multipart `media`; expires in 24h |
-| GET | `/stories` | ✓ | active stories from own + followed |
+| POST | `/stories` | ✓ | multipart `media`, `media_width?`, `media_height?`; expires in 24h; story object carries `media_width`/`media_height` (numbers or `null`, as above) |
+| GET | `/stories` | ✓ | active stories from own + followed, incl. `media_width`/`media_height` |
 | DELETE | `/stories/:id` | ✓ | |
 
 ## Inbox (REST polling v1 — poll `?since=<ISO>` every few seconds; WebSocket later)

@@ -7,6 +7,21 @@ const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:(+process.e
  fileFilter:(req,file,cb)=>{ const ok=/^(image\/(jpeg|png|webp|gif|heic|heif)|video\/(mp4|webm|quicktime))$/.test(file.mimetype); cb(ok?null:Object.assign(new Error('Only JPG/PNG/WebP/GIF images and MP4/WebM/MOV videos are allowed'),{status:400}),ok); }});
 const authLimiter=rateLimit({windowMs:15*60*1000,limit:30,standardHeaders:true,legacyHeaders:false});
 const str=(v,max)=>String(v??'').trim().slice(0,max);
+/* Natural media size to store with an upload, as [width,height] or [null,null].
+   Server-measured dimensions (Cloudinary / header parse, see storage.js) always
+   win. Only when the server could not measure the file — a local-driver video,
+   HEIC — do we take the client's optional media_width/media_height form fields
+   (the browser knows videoWidth/naturalWidth before uploading). Client values
+   must be a whole-number pair within 1..20000; anything else (missing, half a
+   pair, 0, negative, fractional, absurd) is ignored rather than failing the
+   upload over optional metadata, leaving NULLs = "unknown, measure on load". */
+function mediaDims(saved,body){
+ const int=(v,max)=>{ const s=String(v??'').trim(); if(!/^\d+$/.test(s))return null;
+  const n=+s; return n>=1&&n<=max?n:null; };
+ const sw=int(saved.width,100000),sh=int(saved.height,100000);
+ if(sw&&sh) return [sw,sh];
+ const cw=int(body?.media_width,20000),ch=int(body?.media_height,20000);
+ return cw&&ch?[cw,ch]:[null,null]; }
 async function userByUsername(username,viewer=''){
  const {rows}=await query(`SELECT u.*,(SELECT count(*) FROM posts p WHERE p.user_id=u.id)::int posts_count,
  (SELECT count(*) FROM follows f WHERE f.following_id=u.id)::int followers_count,
@@ -83,8 +98,8 @@ async function createMedia(req,res,kind){
  if(!req.file) fail(400,'Media file is required (form field: media)');
  const type=req.file.mimetype.startsWith('video/')?'video':'image';
  const saved=await saveMedia(req.file,kind==='reel'?'chaosgram/reels':'chaosgram/posts'); const pid=id();
- await query(`INSERT INTO posts(id,user_id,kind,media_url,media_type,caption,audio_label,storage_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-  [pid,req.user.id,kind,saved.url,type,str(req.body.caption,2200),str(req.body.audio_label,120),saved.key]);
+ await query(`INSERT INTO posts(id,user_id,kind,media_url,media_type,caption,audio_label,storage_key,media_width,media_height) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+  [pid,req.user.id,kind,saved.url,type,str(req.body.caption,2200),str(req.body.audio_label,120),saved.key,...mediaDims(saved,req.body)]);
  res.status(201).json({post:shapePost(await getPost(pid,req.user.id))}); }
 r.post('/posts',auth,upload.single('media'),wrap((req,res)=>createMedia(req,res,req.body.kind==='reel'?'reel':'post')));
 r.post('/reels',auth,upload.single('media'),wrap((req,res)=>createMedia(req,res,'reel')));
@@ -161,11 +176,11 @@ r.delete('/comments/:id',auth,wrap(async(req,res)=>{ const x=await query('DELETE
 /* Stories */
 r.post('/stories',auth,upload.single('media'),wrap(async(req,res)=>{ if(!req.file)fail(400,'Media file required');
  const s=await saveMedia(req.file,'chaosgram/stories'),sid=id();
- await query('INSERT INTO stories(id,user_id,media_url,media_type,storage_key) VALUES($1,$2,$3,$4,$5)',
-  [sid,req.user.id,s.url,req.file.mimetype.startsWith('video/')?'video':'image',s.key]);
+ await query('INSERT INTO stories(id,user_id,media_url,media_type,storage_key,media_width,media_height) VALUES($1,$2,$3,$4,$5,$6,$7)',
+  [sid,req.user.id,s.url,req.file.mimetype.startsWith('video/')?'video':'image',s.key,...mediaDims(s,req.body)]);
  res.status(201).json({story:(await query('SELECT * FROM stories WHERE id=$1',[sid])).rows[0]}); }));
 r.get('/stories',auth,wrap(async(req,res)=>{ const {rows}=await query(
- `SELECT s.id,s.user_id,s.media_url,s.media_type,s.created_at,s.expires_at,u.username,u.avatar_url FROM stories s JOIN users u ON u.id=s.user_id
+ `SELECT s.id,s.user_id,s.media_url,s.media_type,s.media_width,s.media_height,s.created_at,s.expires_at,u.username,u.avatar_url FROM stories s JOIN users u ON u.id=s.user_id
   WHERE s.expires_at>now() AND (s.user_id=$1 OR s.user_id IN (SELECT following_id FROM follows WHERE follower_id=$1)) ORDER BY s.created_at DESC`,[req.user.id]);
  res.json({stories:rows}); }));
 r.delete('/stories/:id',auth,wrap(async(req,res)=>{ await query('DELETE FROM stories WHERE id=$1 AND user_id=$2',[req.params.id,req.user.id]); res.json({ok:true}); }));
