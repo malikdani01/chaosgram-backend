@@ -112,6 +112,10 @@ r.get('/users/:username/reels',optionalAuth,wrap(async(req,res)=>{ req.query.kin
  const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
  const {rows}=await query(postSelect(`WHERE p.user_id=$2 AND p.kind='reel' ORDER BY p.created_at DESC`),[meId(req),t.id]);
  res.json({reels:rows.map(shapePost)}); }));
+r.get('/users/:username/reposts',optionalAuth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
+ const {limit,offset}=page(req);
+ const {rows}=await query(postSelect('JOIN reposts rp ON rp.post_id=p.id AND rp.user_id=$2 ORDER BY rp.created_at DESC LIMIT $3 OFFSET $4'),[meId(req),t.id,limit,offset]);
+ const posts=rows.map(shapePost); res.json({posts,reposts:posts}); })); // same list under both keys
 r.get('/posts/:id',optionalAuth,wrap(async(req,res)=>{ const p=await getPost(req.params.id,meId(req)); if(!p)fail(404,'Post not found');
  await query('UPDATE posts SET view_count=view_count+1 WHERE id=$1',[p.id]); res.json({post:shapePost(p)}); }));
 r.delete('/posts/:id',auth,wrap(async(req,res)=>{ const x=await query('DELETE FROM posts WHERE id=$1 AND user_id=$2 RETURNING id',[req.params.id,req.user.id]);
@@ -129,6 +133,19 @@ r.post('/posts/:id/save',auth,wrap(async(req,res)=>{ if(!await getPost(req.param
 r.delete('/posts/:id/save',auth,wrap(async(req,res)=>{ await query('DELETE FROM saves WHERE user_id=$1 AND post_id=$2',[req.user.id,req.params.id]); res.json({ok:true,saved_by_me:false}); }));
 r.get('/me/saved',auth,wrap(async(req,res)=>{ const {rows}=await query(postSelect('JOIN saves sv ON sv.post_id=p.id AND sv.user_id=$1 ORDER BY sv.created_at DESC'),[req.user.id]);
  res.json({posts:rows.map(shapePost)}); }));
+/* Reposts / shares (posts and reels alike). Reposting your own post is allowed;
+   notify() already skips self-notifications. Like likes, POST is idempotent
+   (a repeat neither double-counts nor re-notifies) and DELETE is tolerant of
+   a post that is already gone. Shares are a plain counter: every call counts. */
+r.post('/posts/:id/repost',auth,wrap(async(req,res)=>{ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
+ const x=await query('INSERT INTO reposts(user_id,post_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING 1',[req.user.id,p.id]);
+ if(x.rows.length)await notify(p.user_id,req.user.id,'repost',p.id);
+ res.json({ok:true,reposted_by_me:true,reposts_count:(await getPost(p.id,req.user.id)).reposts_count}); }));
+r.delete('/posts/:id/repost',auth,wrap(async(req,res)=>{ await query('DELETE FROM reposts WHERE user_id=$1 AND post_id=$2',[req.user.id,req.params.id]);
+ const p=await getPost(req.params.id,req.user.id); res.json({ok:true,reposted_by_me:false,reposts_count:p?p.reposts_count:0}); }));
+r.post('/posts/:id/share',auth,wrap(async(req,res)=>{
+ const x=await query('UPDATE posts SET shares_count=shares_count+1 WHERE id=$1 RETURNING shares_count',[req.params.id]); // atomic increment
+ if(!x.rows.length)fail(404,'Post not found'); res.json({ok:true,shares_count:+x.rows[0].shares_count}); }));
 r.get('/posts/:id/comments',optionalAuth,wrap(async(req,res)=>{ const {rows}=await query(
  `SELECT c.*,u.username,u.display_name,u.avatar_url FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=$1 ORDER BY c.created_at`,[req.params.id]);
  res.json({comments:rows}); }));

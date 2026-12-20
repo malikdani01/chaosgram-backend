@@ -22,7 +22,7 @@ Errors: `{ "error": "message" }` with proper HTTP status. Lists accept `?limit=&
 | GET | `/users/:username/followers` · `/following` | optional | `{users}` |
 
 ## Posts, reels, explore
-Post object: `id,kind(post|reel),media_url,media_type,caption,audio_label,view_count,created_at,username,display_name,avatar_url,likes_count,comments_count,saves_count,liked_by_me,saved_by_me,is_following`
+Post object: `id,kind(post|reel),media_url,media_type,caption,audio_label,view_count,created_at,username,display_name,avatar_url,likes_count,comments_count,saves_count,reposts_count,shares_count,liked_by_me,saved_by_me,reposted_by_me,is_following` (every `*_by_me` is `false` when anonymous; counts are numbers)
 
 | POST | `/posts` | ✓ | multipart: file `media`, `caption`, `kind?`, `audio_label?` |
 | POST | `/reels` | ✓ | same, kind=reel (video recommended) |
@@ -36,6 +36,10 @@ Post object: `id,kind(post|reel),media_url,media_type,caption,audio_label,view_c
 | POST/DELETE | `/posts/:id/like` | ✓ | `{liked_by_me,likes_count}` (works for reels too) |
 | POST/DELETE | `/posts/:id/save` | ✓ | |
 | GET | `/me/saved` | ✓ | |
+| POST | `/posts/:id/repost` | ✓ | `{ok:true,reposted_by_me:true,reposts_count}`; idempotent (repeat neither double-counts nor re-notifies), 404 unknown post, notifies owner (`repost`), own post allowed with no self-notification; reels too |
+| DELETE | `/posts/:id/repost` | ✓ | `{ok:true,reposted_by_me:false,reposts_count}`; idempotent |
+| POST | `/posts/:id/share` | ✓ | `{ok:true,shares_count}`; a plain counter — every call increments (call it when the user actually shares), 404 unknown post |
+| GET | `/users/:username/reposts` | optional | `{posts,reposts}` (same list under both keys), posts+reels that user reposted, newest repost first, `?limit=&offset=`, 404 unknown user; `reposted_by_me` is about the viewer, not the profile |
 | GET/POST | `/posts/:id/comments` | opt/✓ | POST `{body}` |
 | DELETE | `/comments/:id` | ✓ | own only |
 
@@ -52,7 +56,7 @@ Post object: `id,kind(post|reel),media_url,media_type,caption,audio_label,view_c
 | POST | `/conversations/:id/read` | ✓ | |
 
 ## Notifications / health
-| GET | `/notifications` | ✓ | like/comment/follow + `unread_count` |
+| GET | `/notifications` | ✓ | like/comment/follow/repost + `unread_count` |
 | POST | `/notifications/read` | ✓ | mark all read |
 | GET | `/health` | – | `{ok:true,...}` (checks DB) |
 

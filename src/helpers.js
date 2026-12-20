@@ -19,13 +19,18 @@ const meId=req=>req.user?.id||'';
 async function notify(userId,actorId,type,postId=null,commentId=null){ if(userId===actorId)return;
  await query('INSERT INTO notifications(id,user_id,actor_id,type,post_id,comment_id) VALUES($1,$2,$3,$4,$5,$6)',[id(),userId,actorId,type,postId,commentId]); }
 const page=req=>({limit:Math.min(Math.max(+req.query.limit||30,1),100),offset:Math.max(+req.query.offset||0,0)});
+// $1 is always the viewer id ('' when anonymous, so every *_by_me is false).
+// shares_count is a posts column, so it arrives via p.*.
 function postSelect(where){ return `SELECT p.*,u.username,u.display_name,u.avatar_url,
  (SELECT count(*) FROM likes l WHERE l.post_id=p.id)::int AS likes_count,
  (SELECT count(*) FROM comments c WHERE c.post_id=p.id)::int AS comments_count,
  (SELECT count(*) FROM saves s WHERE s.post_id=p.id)::int AS saves_count,
+ (SELECT count(*) FROM reposts rp WHERE rp.post_id=p.id)::int AS reposts_count,
  EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.user_id=$1) AS liked_by_me,
  EXISTS(SELECT 1 FROM saves s WHERE s.post_id=p.id AND s.user_id=$1) AS saved_by_me,
+ EXISTS(SELECT 1 FROM reposts rp WHERE rp.post_id=p.id AND rp.user_id=$1) AS reposted_by_me,
  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=p.user_id) AS is_following
  FROM posts p JOIN users u ON u.id=p.user_id ${where}`; }
-function shapePost(p){ const {storage_key,...r}=p; r.view_count=+p.view_count; return r; }
+function shapePost(p){ const {storage_key,...r}=p; r.view_count=+p.view_count; r.shares_count=+(p.shares_count||0);
+ r.reposts_count=+(p.reposts_count||0); r.reposted_by_me=!!p.reposted_by_me; return r; }
 module.exports={id,fail,wrap,publicUser,issueTokens,auth,optionalAuth,meId,notify,page,postSelect,shapePost,secret};
