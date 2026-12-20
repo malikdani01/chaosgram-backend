@@ -165,16 +165,15 @@ r.post('/posts/:id/share',auth,wrap(async(req,res)=>{
  const x=await query('UPDATE posts SET shares_count=shares_count+1 WHERE id=$1 RETURNING shares_count',[req.params.id]); // atomic increment
  if(!x.rows.length)fail(404,'Post not found'); res.json({ok:true,shares_count:+x.rows[0].shares_count}); }));
 /* View counts. The frontend calls this when a video/reel actually starts
-   playing on screen. Auth required, videos only (a reel is a video post; an
-   image is a quiet no-op, counted:false, so a fire-and-forget caller never
-   errors), and debounced per viewer+post: the same person counts at most
+   playing on screen, or when a photo post is opened in detail (Ammar,
+   2026-12-20: Search shows views on posts AND reels). Auth required,
+   every media type, and debounced per viewer+post: the same person counts at most
    once an hour. The upsert below is the whole debounce, atomically -- insert
    the first view, or refresh viewed_at only if the last counted view is an
    hour old; a row comes back exactly when this call counts, so concurrent
    calls cannot double-count either. No fake numbers: posts.view_count moves
-   only here. Own videos count too, under the same hourly debounce. */
+   only here. Own posts count too, under the same hourly debounce. */
 r.post('/posts/:id/view',auth,wrap(async(req,res)=>{ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
- if(p.media_type!=='video') return res.json({ok:true,counted:false,views_count:+p.view_count,view_count:+p.view_count});
  const x=await query(`INSERT INTO post_views(user_id,post_id) VALUES($1,$2)
    ON CONFLICT (user_id,post_id) DO UPDATE SET viewed_at=now()
    WHERE post_views.viewed_at<=now()-interval '1 hour' RETURNING 1`,[req.user.id,p.id]);

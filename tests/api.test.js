@@ -198,13 +198,15 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('notifications actor_verified present',(await call('GET','/notifications',{token:B})).j.notifications.every(x=>x.actor_verified===false));
   ok('followers/following is_verified',(await call('GET','/users/ammar_test/following')).j.users[0].is_verified===true);
   ok('login returns is_verified',(await call('POST','/auth/login',{body:{username:'ali.frames',password:'password123'}})).j.user.is_verified===true);
-  // View counts (migration 005): videos only, 1 per viewer per hour, no fakes
+  // View counts (migration 005): posts AND reels, 1 per viewer per hour, no fakes
   const vidId=vid.j.post.id, db=require('../src/db');
   ok('new video views_count 0 = view_count',vid.j.post.views_count===0&&vid.j.post.view_count===0);
   ok('view needs auth 401',(await call('POST',`/posts/${vidId}/view`)).s===401);
   ok('view unknown post 404',(await call('POST','/posts/nope/view',{token:A})).s===404);
   let imgView=await call('POST',`/posts/${dimId}/view`,{token:A});
-  ok('image view is a no-op',imgView.s===200&&imgView.j.counted===false&&imgView.j.views_count===0);
+  ok('image view counts 1',imgView.s===200&&imgView.j.counted===true&&imgView.j.views_count===1&&imgView.j.view_count===1);
+  ok('image same viewer within the hour not recounted',(await call('POST',`/posts/${dimId}/view`,{token:A})).j.counted===false);
+  ok('image another viewer counts 2',(await call('POST',`/posts/${dimId}/view`,{token:B})).j.views_count===2);
   ok('reading a post does not count a view',(await call('GET',`/posts/${vidId}`)).j.post.views_count===0&&
     (await call('GET',`/posts/${vidId}`,{token:A})).j.post.views_count===0);
   let v1=await call('POST',`/posts/${vidId}/view`,{token:A});
