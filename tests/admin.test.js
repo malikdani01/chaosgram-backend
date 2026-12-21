@@ -89,7 +89,7 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('feature/text/number defaults',fc.feature_stories===true&&fc.feature_reels===true&&fc.feature_messages===true&&
    fc.feature_insights===true&&fc.feature_dashboard===true&&fc.feature_boost===true&&fc.feature_highlights===true&&
    fc.search_placeholder==='Search with AI'&&fc.inbox_search_placeholder==='Search or ask AI'&&
-   fc.accent_color==='#4e61ec'&&fc.caption_limit===2200&&fc.upload_max_mb===50&&fc.story_hours===24&&
+   fc.accent_color==='#0095f6'&&fc.caption_limit===2200&&fc.upload_max_mb===50&&fc.story_hours===24&&
    fc.feed_mode==='followed'&&fc.announcement_banner===''&&fc.maintenance_message===''&&fc.support_email===''&&
    fc.terms_text===''&&fc.privacy_text===''&&fc.default_avatar_url==='');
   let fp=await call('PUT','/admin/config',{token:A,body:{feature_boost:false,accent_color:'#ff0000',

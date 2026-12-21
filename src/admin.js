@@ -19,7 +19,7 @@ const CONFIG_DEFAULTS={app_name:'Chaosgram',icon_url:'',splash_url:'',symbol_url
  feature_stories:true,feature_reels:true,feature_messages:true,feature_insights:true,
  feature_dashboard:true,feature_boost:true,feature_highlights:true,
  search_placeholder:'Search with AI',inbox_search_placeholder:'Search or ask AI',
- accent_color:'#4e61ec',caption_limit:2200,upload_max_mb:50,story_hours:24,
+ accent_color:'#0095f6',caption_limit:2200,upload_max_mb:50,story_hours:24,
  feed_mode:'followed',announcement_banner:'',maintenance_message:'',support_email:'',
  terms_text:'',privacy_text:'',default_avatar_url:''};
 const CONFIG_BOOLS=Object.keys(CONFIG_DEFAULTS).filter(k=>typeof CONFIG_DEFAULTS[k]==='boolean');
@@ -189,7 +189,7 @@ r.put('/admin/config',auth,requireAdmin,wrap(async(req,res)=>{
    const v=str(body[k],CONFIG_LENGTHS[k]||1000);
    if(k==='app_name'&&!v) fail(400,'app_name cannot be empty');
    if(k==='feed_mode'&&!['followed','everyone'].includes(v)) fail(400,'feed_mode must be followed or everyone');
-   if(k==='accent_color'&&v&&!/^#[0-9a-fA-F]{3,8}$/.test(v)) fail(400,'accent_color must be a hex colour like #4e61ec');
+   if(k==='accent_color'&&v&&!/^#[0-9a-fA-F]{3,8}$/.test(v)) fail(400,'accent_color must be a hex colour like #0095f6');
    updates.push([k,v]); } }
  for(const [k,v] of updates)
   await query(`INSERT INTO app_config(key,value) VALUES($1,$2)
