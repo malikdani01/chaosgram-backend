@@ -31,12 +31,14 @@ function demoFields(body){ const out={};
   else if(['woman','man','other','prefer_not'].includes(g)) out.gender=g;
   else fail(400,'gender must be woman, man, other or prefer_not'); }
  if(body?.country!==undefined) out.country=str(body.country,60)||null;
+ if(body?.city!==undefined) out.city=str(body.city,60)||null;
+ if(body?.language!==undefined) out.language=str(body.language,20)||null;
  return out; }
 /* The private half of a user, added EXPLICITLY and only to responses about
    the signed-in user themselves. publicUser() (helpers.js) whitelists its
    fields and never includes these, so profiles, search, followers, comments
    and posts cannot leak them. */
-const privateDemo=u=>({birth_year:u.birth_year==null?null:+u.birth_year,gender:u.gender||null,country:u.country||null});
+const privateDemo=u=>({birth_year:u.birth_year==null?null:+u.birth_year,gender:u.gender||null,country:u.country||null,city:u.city||null,language:u.language||null});
 /* Natural media size to store with an upload, as [width,height] or [null,null].
    Server-measured dimensions (Cloudinary / header parse, see storage.js) always
    win. Only when the server could not measure the file — a local-driver video,
@@ -110,12 +112,14 @@ r.patch('/users/me/profile',auth,upload.single('avatar'),wrap(async(req,res)=>{
  let avatar; if(req.file){ if(!req.file.mimetype.startsWith('image/'))fail(400,'Avatar must be an image'); avatar=(await saveMedia(req.file,'chaosgram/avatars')).url; }
  const cur=(await query('SELECT * FROM users WHERE id=$1',[req.user.id])).rows[0];
  const demo=demoFields(req.body); // absent = untouched, ''/null = cleared
- await query('UPDATE users SET display_name=$1,bio=$2,avatar_url=$3,birth_year=$4,gender=$5,country=$6,updated_at=now() WHERE id=$7',
+ await query('UPDATE users SET display_name=$1,bio=$2,avatar_url=$3,birth_year=$4,gender=$5,country=$6,city=$7,language=$8,updated_at=now() WHERE id=$9',
   [req.body.display_name!==undefined?str(req.body.display_name,60):cur.display_name,
    req.body.bio!==undefined?str(req.body.bio,300):cur.bio, avatar||cur.avatar_url,
    demo.birth_year!==undefined?demo.birth_year:cur.birth_year,
    demo.gender!==undefined?demo.gender:cur.gender,
-   demo.country!==undefined?demo.country:cur.country, cur.id]);
+   demo.country!==undefined?demo.country:cur.country,
+   demo.city!==undefined?demo.city:cur.city,
+   demo.language!==undefined?demo.language:cur.language, cur.id]);
  const u=await userByUsername(cur.username,cur.id);
  res.json({user:{...publicUser(u),...privateDemo(u)}}); }));
 /* A post_id the client attributes an action to, kept only if that post really
@@ -130,7 +134,8 @@ r.post('/users/:username/follow',auth,wrap(async(req,res)=>{ const t=await userB
  // the original attribution.
  const src=await ownPostId(req.body?.post_id,t.id);
  const x=await query('INSERT INTO follows(follower_id,following_id,source_post_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING 1',[req.user.id,t.id,src]);
- if(x.rows.length) await notify(t.id,req.user.id,'follow'); res.json({ok:true,is_following:true}); }));
+ if(x.rows.length){ await query("INSERT INTO follow_events(id,follower_id,following_id,kind) VALUES($1,$2,$3,'follow')",[id(),req.user.id,t.id]);
+  await notify(t.id,req.user.id,'follow'); } res.json({ok:true,is_following:true}); }));
 /* Profile visit (insights). Body: {post_id?} -- the post the visitor tapped
    through from, dropped to NULL if it is not this profile's post. Self-visits
    never count, and the same visitor+profile+post counts at most once an hour
@@ -144,7 +149,9 @@ r.post('/users/:username/visit',auth,wrap(async(req,res)=>{ const t=await userBy
  await query('INSERT INTO profile_visits(id,visitor_id,profile_user_id,post_id) VALUES($1,$2,$3,$4)',[id(),req.user.id,t.id,pid]);
  res.json({ok:true,counted:true}); }));
 r.delete('/users/:username/follow',auth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
- await query('DELETE FROM follows WHERE follower_id=$1 AND following_id=$2',[req.user.id,t.id]); res.json({ok:true,is_following:false}); }));
+ const x=await query('DELETE FROM follows WHERE follower_id=$1 AND following_id=$2 RETURNING created_at',[req.user.id,t.id]);
+ if(x.rows.length) await query("INSERT INTO follow_events(id,follower_id,following_id,kind,followed_at) VALUES($1,$2,$3,'unfollow',$4)",[id(),req.user.id,t.id,x.rows[0].created_at]);
+ res.json({ok:true,is_following:false}); }));
 for(const [name,cond] of [['followers','f.following_id=$1 AND u.id=f.follower_id'],['following','f.follower_id=$1 AND u.id=f.following_id']])
  r.get(`/users/:username/${name}`,optionalAuth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
   const {rows}=await query(`SELECT u.* FROM follows f,users u WHERE ${cond} ORDER BY f.created_at DESC`,[t.id]);
@@ -230,6 +237,7 @@ r.delete('/posts/:id/save',auth,wrap(async(req,res)=>{ await query('DELETE FROM 
      the app says exactly that instead of inventing a negative. */
 r.get('/me/dashboard',auth,wrap(async(req,res)=>{
  const days=[7,30,90].includes(+req.query.days)?+req.query.days:30;
+ const tz=Math.max(-840,Math.min(840,Math.round(+req.query.tz)||0)); // client getTimezoneOffset()
  const {rows}=await query(`
  SELECT (SELECT count(*) FROM post_views v JOIN posts p ON p.id=v.post_id
           WHERE p.user_id=$1 AND v.viewed_at>=now()-interval '30 days')::int views_30d,
@@ -348,6 +356,63 @@ r.get('/me/dashboard',auth,wrap(async(req,res)=>{
    created_at:x.created_at instanceof Date?x.created_at.toISOString():x.created_at,
    views:+x.views||0,viewers:+x.viewers||0,follows:+x.follows||0,likes:+x.likes||0,
    comments:+x.comments||0,reposts:+x.reposts||0,shares:+x.shares||0,saves:+x.saves||0}));
+ /* Audience: follows = rows begun in the period plus people who began AND
+    left in it (their row is gone, the unfollow event remembers); unfollows
+    are events only (tracking from 008, earlier losses are honestly unknown).
+    Demographics are the CURRENT followers' optional fields, each dimension
+    withheld under 3 people, aggregates only. Active times are follower view
+    events in the period, shifted to the phone's timezone. */
+ const fe=(await query(`
+  SELECT
+   ((SELECT count(*) FROM follows WHERE following_id=$1 AND created_at>=CURRENT_DATE-($2::int-1))
+    +(SELECT count(*) FROM follow_events WHERE following_id=$1 AND kind='unfollow'
+        AND followed_at>=CURRENT_DATE-($2::int-1)))::int follows,
+   (SELECT count(*) FROM follow_events WHERE following_id=$1 AND kind='unfollow'
+      AND created_at>=CURRENT_DATE-($2::int-1))::int unfollows`,[req.user.id,days])).rows[0]||{};
+ const feDaily=(await query(`
+  SELECT date,sum(f)::int follows,sum(u)::int unfollows FROM (
+   SELECT to_char(date_trunc('day',created_at),'YYYY-MM-DD') date,1 f,0 u FROM follows
+    WHERE following_id=$1 AND created_at>=CURRENT_DATE-($2::int-1)
+   UNION ALL SELECT to_char(date_trunc('day',followed_at),'YYYY-MM-DD'),1,0 FROM follow_events
+    WHERE following_id=$1 AND kind='unfollow' AND followed_at>=CURRENT_DATE-($2::int-1)
+   UNION ALL SELECT to_char(date_trunc('day',created_at),'YYYY-MM-DD'),0,1 FROM follow_events
+    WHERE following_id=$1 AND kind='unfollow' AND created_at>=CURRENT_DATE-($2::int-1)) x
+  GROUP BY date`,[req.user.id,days])).rows;
+ const feBy={}; feDaily.forEach(x=>{ feBy[x.date]=x; });
+ let running=+d.followers||0;
+ const audDaily=period.daily.map(x=>({date:x.date,
+   follows:+(feBy[x.date]||{}).follows||0,unfollows:+(feBy[x.date]||{}).unfollows||0,followers:0,net:0}));
+ for(let i=audDaily.length-1;i>=0;i--){ audDaily[i].followers=running;
+  audDaily[i].net=audDaily[i].follows-audDaily[i].unfollows; running-=audDaily[i].net; }
+ const demoRows=(await query(`SELECT u.birth_year,u.gender,u.country,u.city,u.language
+  FROM follows f JOIN users u ON u.id=f.follower_id WHERE f.following_id=$1`,[req.user.id])).rows;
+ function topOf(key){ const rows=demoRows.filter(x=>x[key]); if(rows.length<3) return {sample:rows.length,items:[]};
+  const c={}; rows.forEach(x=>{ const k=String(x[key]).trim(); c[k]=(c[k]||0)+1; });
+  return {sample:rows.length,items:Object.keys(c).map(k=>({name:k,count:c[k],
+   percent:c[k]/rows.length*100})).sort((a,b)=>b.count-a.count).slice(0,5)}; }
+ const gRows=demoRows.filter(x=>x.gender==='woman'||x.gender==='man');
+ const gender=gRows.length<3?{sample:gRows.length,women:0,men:0}
+  :{sample:gRows.length,
+    women:gRows.filter(x=>x.gender==='woman').length/gRows.length*100,
+    men:gRows.filter(x=>x.gender==='man').length/gRows.length*100};
+ const buckets=[[13,17],[18,24],[25,34],[35,44],[45,54],[55,64],[65,999]];
+ const aRows=gRows.filter(x=>x.birth_year);
+ const age={sample:aRows.length,items:aRows.length<3?[]:buckets.map(b=>{
+   const inB=aRows.filter(x=>{ const a=new Date().getFullYear()-x.birth_year; return a>=b[0]&&a<=b[1]; });
+   return {label:b[1]>200?'65+':b[0]+'-'+b[1],
+    women:inB.filter(x=>x.gender==='woman').length/aRows.length*100,
+    men:inB.filter(x=>x.gender==='man').length/aRows.length*100,
+    percent:inB.length/aRows.length*100}; })};
+ const actRows=(await query(EV+`
+  SELECT extract(dow FROM created_at-make_interval(mins=>$3::int))::int dow,
+   (extract(hour FROM created_at-make_interval(mins=>$3::int))::int/3) bucket,count(*)::int n
+  FROM ev WHERE is_follower AND created_at>=CURRENT_DATE-($2::int-1) GROUP BY 1,2`,
+  [req.user.id,days,tz])).rows;
+ const active=Array.from({length:7},()=>Array(8).fill(0));
+ actRows.forEach(x=>{ if(active[x.dow]) active[x.dow][Math.min(7,+x.bucket)]=+x.n||0; });
+ period.audience={follows:+fe.follows||0,unfollows:+fe.unfollows||0,
+  net:(+fe.follows||0)-(+fe.unfollows||0),daily:audDaily,gender,age,
+  countries:topOf('country'),cities:topOf('city'),languages:topOf('language'),active};
  d.period=period;
  res.json({dashboard:d}); }));
 r.get('/me/saved',auth,wrap(async(req,res)=>{ const {rows}=await query(postSelect('JOIN saves sv ON sv.post_id=p.id AND sv.user_id=$1 ORDER BY sv.created_at DESC'),[req.user.id]);
