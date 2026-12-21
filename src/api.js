@@ -214,16 +214,60 @@ r.delete('/posts/:id/save',auth,wrap(async(req,res)=>{ await query('DELETE FROM 
    views_30d counts post_views rows touched in the last 30 days -- that table
    holds one row per viewer+post (last counted view), so this is distinct
    viewer/post views in 30 days, not repeat hourly views. views_total is the
-   full posts.view_count sum. */
-r.get('/me/dashboard',auth,wrap(async(req,res)=>{ const {rows}=await query(`
+   full posts.view_count sum. These fields are unchanged (profile card).
+   Dashboard page (2026-12-21): ?days=7|30|90 (anything else = 30) adds a
+   `period` object. A period is whole UTC calendar days, today included
+   (30 days = 20 Nov..19 Dec, as in Ammar's reference), and the previous
+   period is the same number of days right before it.
+   - views / views_prev / daily: post_view_events on own posts (one row per
+     counted view, hourly debounce; tracking began 2026-12-20, so earlier
+     days are honestly 0, never back-filled). daily is every day of the
+     period, zeros included, so the chart needs no guessing.
+   - followers: current count. followers_at_start: follow rows that already
+     existed before the period. new_followers: rows created in it.
+     Unfollows DELETE the row and are not tracked anywhere, so "net" can
+     only be new follows and the at-start count cannot see people who left;
+     the app says exactly that instead of inventing a negative. */
+r.get('/me/dashboard',auth,wrap(async(req,res)=>{
+ const days=[7,30,90].includes(+req.query.days)?+req.query.days:30;
+ const {rows}=await query(`
  SELECT (SELECT count(*) FROM post_views v JOIN posts p ON p.id=v.post_id
           WHERE p.user_id=$1 AND v.viewed_at>=now()-interval '30 days')::int views_30d,
   COALESCE((SELECT sum(view_count) FROM posts WHERE user_id=$1),0)::bigint views_total,
   (SELECT count(*) FROM posts WHERE user_id=$1)::int posts,
   (SELECT count(*) FROM likes l JOIN posts p ON p.id=l.post_id WHERE p.user_id=$1)::int likes,
   (SELECT count(*) FROM comments c JOIN posts p ON p.id=c.post_id WHERE p.user_id=$1)::int comments,
-  (SELECT count(*) FROM follows WHERE following_id=$1)::int followers`,[req.user.id]);
- const d=rows[0]||{}; Object.keys(d).forEach(k=>d[k]=+d[k]||0);
+  (SELECT count(*) FROM follows WHERE following_id=$1)::int followers,
+  (CURRENT_DATE-($2::int-1))::text start_date,
+  CURRENT_DATE::text end_date,
+  (CURRENT_DATE-$2::int)::text vs_date,
+  (SELECT count(*) FROM post_view_events e JOIN posts p ON p.id=e.post_id
+    WHERE p.user_id=$1 AND e.created_at>=CURRENT_DATE-($2::int-1))::int period_views,
+  (SELECT count(*) FROM post_view_events e JOIN posts p ON p.id=e.post_id
+    WHERE p.user_id=$1 AND e.created_at>=CURRENT_DATE-(2*$2::int-1)
+      AND e.created_at<CURRENT_DATE-($2::int-1))::int period_views_prev,
+  (SELECT count(*) FROM follows WHERE following_id=$1
+    AND created_at<CURRENT_DATE-($2::int-1))::int followers_at_start,
+  (SELECT count(*) FROM follows WHERE following_id=$1
+    AND created_at>=CURRENT_DATE-($2::int-1))::int new_followers`,[req.user.id,days]);
+ const dailyRows=(await query(`
+  SELECT to_char(date_trunc('day',e.created_at),'YYYY-MM-DD') date,count(*)::int views
+  FROM post_view_events e JOIN posts p ON p.id=e.post_id
+  WHERE p.user_id=$1 AND e.created_at>=CURRENT_DATE-($2::int-1)
+  GROUP BY 1 ORDER BY 1`,[req.user.id,days])).rows;
+ const d=rows[0]||{};
+ const byDate={}; dailyRows.forEach(x=>{ byDate[x.date]=+x.views||0; });
+ const daily=[]; const start=new Date((d.start_date||'')+'T00:00:00Z');
+ for(let i=0;i<days;i++){ const t=new Date(start.getTime()+i*864e5).toISOString().slice(0,10);
+  daily.push({date:t,views:byDate[t]||0}); }
+ const period={days,start_date:d.start_date,end_date:d.end_date,vs_date:d.vs_date,
+  views:+d.period_views||0,views_prev:+d.period_views_prev||0,daily,
+  followers:+d.followers||0,followers_at_start:+d.followers_at_start||0,
+  new_followers:+d.new_followers||0};
+ ['start_date','end_date','vs_date','period_views','period_views_prev','followers_at_start','new_followers']
+  .forEach(k=>delete d[k]);
+ Object.keys(d).forEach(k=>d[k]=+d[k]||0);
+ d.period=period;
  res.json({dashboard:d}); }));
 r.get('/me/saved',auth,wrap(async(req,res)=>{ const {rows}=await query(postSelect('JOIN saves sv ON sv.post_id=p.id AND sv.user_id=$1 ORDER BY sv.created_at DESC'),[req.user.id]);
  res.json({posts:rows.map(shapePost)}); }));
