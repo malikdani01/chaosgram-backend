@@ -267,6 +267,87 @@ r.get('/me/dashboard',auth,wrap(async(req,res)=>{
  ['start_date','end_date','vs_date','period_views','period_views_prev','followers_at_start','new_followers']
   .forEach(k=>delete d[k]);
  Object.keys(d).forEach(k=>d[k]=+d[k]||0);
+ /* Performance + Content (WA0041/47/51/42): one view-event stream, posts,
+    reels and stories together (story tracking from 007, so stories are 0
+    before it). This stream also re-states period views/daily, so Home and
+    Performance can never disagree. Interactions are the real rows created
+    in the period (likes/comments/reposts/saves + share events from 007);
+    their follower split is the CURRENT follow relationship, because those
+    tables keep no snapshot. Stories have no like/comment system and there
+    is no live video, so those bars are honestly 0. Content = own posts and
+    reels created in the period, with each post's real totals. */
+ const EV=`WITH ev AS (
+   SELECT e.created_at,e.user_id,e.is_follower,p.kind FROM post_view_events e
+     JOIN posts p ON p.id=e.post_id WHERE p.user_id=$1
+   UNION ALL
+   SELECT created_at,user_id,is_follower,'story' FROM story_view_events WHERE owner_id=$1)`;
+ const m=(await query(EV+`
+  SELECT
+   count(*) FILTER (WHERE created_at>=CURRENT_DATE-($2::int-1))::int views,
+   count(*) FILTER (WHERE created_at>=CURRENT_DATE-(2*$2::int-1) AND created_at<CURRENT_DATE-($2::int-1))::int views_prev,
+   count(DISTINCT user_id) FILTER (WHERE created_at>=CURRENT_DATE-($2::int-1))::int viewers,
+   count(DISTINCT user_id) FILTER (WHERE created_at>=CURRENT_DATE-(2*$2::int-1) AND created_at<CURRENT_DATE-($2::int-1))::int viewers_prev,
+   count(*) FILTER (WHERE is_follower AND created_at>=CURRENT_DATE-($2::int-1))::int follower_views,
+   count(*) FILTER (WHERE is_follower AND created_at>=CURRENT_DATE-(2*$2::int-1) AND created_at<CURRENT_DATE-($2::int-1))::int follower_views_prev,
+   count(*) FILTER (WHERE NOT is_follower AND created_at>=CURRENT_DATE-($2::int-1))::int non_follower_views,
+   count(*) FILTER (WHERE NOT is_follower AND created_at>=CURRENT_DATE-(2*$2::int-1) AND created_at<CURRENT_DATE-($2::int-1))::int non_follower_views_prev
+  FROM ev`,[req.user.id,days])).rows[0]||{};
+ Object.keys(m).forEach(k=>m[k]=+m[k]||0);
+ period.views=m.views; period.views_prev=m.views_prev;
+ const evDaily=(await query(EV+`
+  SELECT to_char(date_trunc('day',created_at),'YYYY-MM-DD') date,count(*)::int views,
+   count(DISTINCT user_id)::int viewers,
+   count(*) FILTER (WHERE is_follower)::int follower_views,
+   count(*) FILTER (WHERE NOT is_follower)::int non_follower_views
+  FROM ev WHERE created_at>=CURRENT_DATE-($2::int-1) GROUP BY 1`,[req.user.id,days])).rows;
+ const evBy={}; evDaily.forEach(x=>{ evBy[x.date]=x; });
+ period.daily=period.daily.map(x=>{ const e=evBy[x.date]||{};
+  return {date:x.date,views:+e.views||0,viewers:+e.viewers||0,
+   follower_views:+e.follower_views||0,non_follower_views:+e.non_follower_views||0}; });
+ const typeRows=(await query(EV+`
+  SELECT kind,count(*) FILTER (WHERE is_follower)::int followers,
+   count(*) FILTER (WHERE NOT is_follower)::int non_followers
+  FROM ev WHERE created_at>=CURRENT_DATE-($2::int-1) GROUP BY kind`,[req.user.id,days])).rows;
+ const byType={story:{followers:0,non_followers:0},post:{followers:0,non_followers:0},
+  reel:{followers:0,non_followers:0},live:{followers:0,non_followers:0}};
+ typeRows.forEach(x=>{ if(byType[x.kind]) byType[x.kind]={followers:+x.followers||0,non_followers:+x.non_followers||0}; });
+ const interRows=(await query(`
+  WITH ia AS (
+   SELECT 'likes' t,l.user_id actor,p.kind,l.created_at FROM likes l JOIN posts p ON p.id=l.post_id WHERE p.user_id=$1
+   UNION ALL SELECT 'comments',c.user_id,p.kind,c.created_at FROM comments c JOIN posts p ON p.id=c.post_id WHERE p.user_id=$1
+   UNION ALL SELECT 'reposts',x.user_id,p.kind,x.created_at FROM reposts x JOIN posts p ON p.id=x.post_id WHERE p.user_id=$1
+   UNION ALL SELECT 'saves',x.user_id,p.kind,x.created_at FROM saves x JOIN posts p ON p.id=x.post_id WHERE p.user_id=$1
+   UNION ALL SELECT 'shares',x.user_id,p.kind,x.created_at FROM post_share_events x JOIN posts p ON p.id=x.post_id WHERE p.user_id=$1)
+  SELECT t,kind,
+   count(*) FILTER (WHERE EXISTS (SELECT 1 FROM follows f WHERE f.follower_id=ia.actor AND f.following_id=$1))::int followers,
+   count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM follows f WHERE f.follower_id=ia.actor AND f.following_id=$1))::int non_followers
+  FROM ia WHERE created_at>=CURRENT_DATE-($2::int-1) GROUP BY t,kind`,[req.user.id,days])).rows;
+ const interactions={};
+ ['all','likes','comments','reposts','shares','saves'].forEach(t=>{
+  interactions[t]={story:{followers:0,non_followers:0},post:{followers:0,non_followers:0},
+   reel:{followers:0,non_followers:0},live:{followers:0,non_followers:0}}; });
+ interRows.forEach(x=>{ [x.t,'all'].forEach(t=>{ const o=interactions[t]&&interactions[t][x.kind];
+  if(o){ o.followers+=+x.followers||0; o.non_followers+=+x.non_followers||0; } }); });
+ const visits=(await query(`SELECT count(*)::int n FROM profile_visits
+  WHERE profile_user_id=$1 AND created_at>=CURRENT_DATE-($2::int-1)`,[req.user.id,days])).rows[0];
+ period.metrics=m; period.views_by_type=byType; period.interactions=interactions;
+ period.profile_activity={profile_visits:+(visits&&visits.n)||0,bio_link_taps:0,business_address_taps:0};
+ d.content=(await query(`
+  SELECT p.id,p.kind,p.media_url,p.media_type,p.caption,p.created_at,
+   p.view_count::bigint views,
+   (SELECT count(DISTINCT user_id) FROM post_views WHERE post_id=p.id)::int viewers,
+   (SELECT count(*) FROM follows WHERE source_post_id=p.id)::int follows,
+   (SELECT count(*) FROM likes WHERE post_id=p.id)::int likes,
+   (SELECT count(*) FROM comments WHERE post_id=p.id)::int comments,
+   (SELECT count(*) FROM reposts WHERE post_id=p.id)::int reposts,
+   p.shares_count shares,
+   (SELECT count(*) FROM saves WHERE post_id=p.id)::int saves
+  FROM posts p WHERE p.user_id=$1 AND p.created_at>=CURRENT_DATE-($2::int-1)
+  ORDER BY p.created_at DESC LIMIT 200`,[req.user.id,days])).rows
+  .map(x=>({id:x.id,kind:x.kind,media_url:x.media_url,media_type:x.media_type,caption:x.caption,
+   created_at:x.created_at instanceof Date?x.created_at.toISOString():x.created_at,
+   views:+x.views||0,viewers:+x.viewers||0,follows:+x.follows||0,likes:+x.likes||0,
+   comments:+x.comments||0,reposts:+x.reposts||0,shares:+x.shares||0,saves:+x.saves||0}));
  d.period=period;
  res.json({dashboard:d}); }));
 r.get('/me/saved',auth,wrap(async(req,res)=>{ const {rows}=await query(postSelect('JOIN saves sv ON sv.post_id=p.id AND sv.user_id=$1 ORDER BY sv.created_at DESC'),[req.user.id]);
@@ -283,7 +364,9 @@ r.delete('/posts/:id/repost',auth,wrap(async(req,res)=>{ await query('DELETE FRO
  const p=await getPost(req.params.id,req.user.id); res.json({ok:true,reposted_by_me:false,reposts_count:p?p.reposts_count:0}); }));
 r.post('/posts/:id/share',auth,wrap(async(req,res)=>{
  const x=await query('UPDATE posts SET shares_count=shares_count+1 WHERE id=$1 RETURNING shares_count',[req.params.id]); // atomic increment
- if(!x.rows.length)fail(404,'Post not found'); res.json({ok:true,shares_count:+x.rows[0].shares_count}); }));
+ if(!x.rows.length)fail(404,'Post not found');
+ await query('INSERT INTO post_share_events(id,post_id,user_id) VALUES($1,$2,$3)',[id(),req.params.id,req.user.id]);
+ res.json({ok:true,shares_count:+x.rows[0].shares_count}); }));
 /* View counts. The frontend calls this when a video/reel actually starts
    playing on screen, or when a photo post is opened in detail (Ammar,
    2026-12-20: Search shows views on posts AND reels). Auth required,
@@ -444,6 +527,18 @@ r.get('/stories',auth,wrap(async(req,res)=>{ const {rows}=await query(
  `SELECT s.id,s.user_id,s.media_url,s.media_type,s.media_width,s.media_height,s.created_at,s.expires_at,u.username,u.avatar_url,u.is_verified FROM stories s JOIN users u ON u.id=s.user_id
   WHERE s.expires_at>now() AND (s.user_id=$1 OR s.user_id IN (SELECT following_id FROM follows WHERE follower_id=$1)) ORDER BY s.created_at DESC`,[req.user.id]);
  res.json({stories:rows}); }));
+/* Story view: one counted view per viewer+story per hour, follower snapshot
+   now, owner kept on the event so expiry/deletion keeps the history. */
+r.post('/stories/:id/view',auth,wrap(async(req,res)=>{
+ const st=(await query('SELECT id,user_id FROM stories WHERE id=$1',[req.params.id])).rows[0];
+ if(!st)fail(404,'Story not found');
+ const recent=await query(`SELECT 1 FROM story_view_events WHERE user_id=$1 AND story_id=$2
+  AND created_at>now()-interval '1 hour' LIMIT 1`,[req.user.id,st.id]);
+ if(!recent.rows.length){
+  const f=await query('SELECT 1 FROM follows WHERE follower_id=$1 AND following_id=$2',[req.user.id,st.user_id]);
+  await query('INSERT INTO story_view_events(id,story_id,owner_id,user_id,is_follower) VALUES($1,$2,$3,$4,$5)',
+   [id(),st.id,st.user_id,req.user.id,!!f.rows.length]); }
+ res.json({ok:true,counted:!recent.rows.length}); }));
 r.delete('/stories/:id',auth,wrap(async(req,res)=>{ await query('DELETE FROM stories WHERE id=$1 AND user_id=$2',[req.params.id,req.user.id]); res.json({ok:true}); }));
 
 /* Inbox / messages (REST polling v1; WebSocket is a later upgrade) */
