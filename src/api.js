@@ -125,16 +125,24 @@ r.get('/users/:username',optionalAuth,wrap(async(req,res)=>{ const u=await userB
 r.patch('/users/me/profile',auth,upload.single('avatar'),wrap(async(req,res)=>{
  let avatar; if(req.file){ if(!req.file.mimetype.startsWith('image/'))fail(400,'Avatar must be an image'); avatar=(await saveMedia(req.file,'chaosgram/avatars')).url; }
  const cur=(await query('SELECT * FROM users WHERE id=$1',[req.user.id])).rows[0];
- const demo=demoFields(req.body); // absent = untouched, ''/null = cleared
- const bioLimit=(await getConfig()).bio_limit; // only a NEW bio is cut to it; an untouched one stays
- await query('UPDATE users SET display_name=$1,bio=$2,avatar_url=$3,birth_year=$4,gender=$5,country=$6,city=$7,language=$8,updated_at=now() WHERE id=$9',
+ const demo=demoFields(req.body);
+ const bioLimit=(await getConfig()).bio_limit;
+ const editableCounts=['profile_display_posts','profile_display_followers','profile_display_following','profile_display_dashboard_views'];
+ const countValues={};
+ for(const key of editableCounts){
+  if(req.body[key]!==undefined){const raw=String(req.body[key]).trim(); if(raw==='') countValues[key]=null; else {const n=Number(raw); if(!Number.isSafeInteger(n)||n<0||n>1000000000000) fail(400,key+' must be a whole number between 0 and 1000000000000'); countValues[key]=n;}}
+  else countValues[key]=cur[key] == null ? null : Number(cur[key]);
+ }
+ await query(`UPDATE users SET display_name=$1,bio=$2,avatar_url=$3,birth_year=$4,gender=$5,country=$6,city=$7,language=$8,
+ profile_display_posts=$9,profile_display_followers=$10,profile_display_following=$11,profile_display_dashboard_views=$12,updated_at=now() WHERE id=$13`,
   [req.body.display_name!==undefined?str(req.body.display_name,60):cur.display_name,
    req.body.bio!==undefined?str(req.body.bio,bioLimit):cur.bio, avatar||cur.avatar_url,
    demo.birth_year!==undefined?demo.birth_year:cur.birth_year,
    demo.gender!==undefined?demo.gender:cur.gender,
    demo.country!==undefined?demo.country:cur.country,
    demo.city!==undefined?demo.city:cur.city,
-   demo.language!==undefined?demo.language:cur.language, cur.id]);
+   demo.language!==undefined?demo.language:cur.language,
+   countValues.profile_display_posts,countValues.profile_display_followers,countValues.profile_display_following,countValues.profile_display_dashboard_views,cur.id]);
  const u=await userByUsername(cur.username,cur.id);
  res.json({user:{...publicUser(u),...privateDemo(u)}}); }));
 /* A post_id the client attributes an action to, kept only if that post really

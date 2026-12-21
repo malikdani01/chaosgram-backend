@@ -3,7 +3,7 @@ const id=()=>crypto.randomUUID();
 const fail=(status,msg)=>{throw Object.assign(new Error(msg),{status})};
 const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 function publicUser(u){ if(!u)return null; return {id:u.id,username:u.username,display_name:u.display_name,bio:u.bio,avatar_url:u.avatar_url,is_verified:!!u.is_verified,created_at:u.created_at,
- ...(u.posts_count!==undefined?{posts_count:+u.posts_count,followers_count:+u.followers_count,following_count:+u.following_count,is_following:!!u.is_following}:{})}; }
+ ...(u.posts_count!==undefined?{posts_count:u.profile_display_posts==null?+u.posts_count:+u.profile_display_posts,followers_count:u.profile_display_followers==null?+u.followers_count:+u.profile_display_followers,following_count:u.profile_display_following==null?+u.following_count:+u.profile_display_following,is_following:!!u.is_following}:{}),profile_display_posts:u.profile_display_posts==null?null:+u.profile_display_posts,profile_display_followers:u.profile_display_followers==null?null:+u.profile_display_followers,profile_display_following:u.profile_display_following==null?null:+u.profile_display_following,profile_display_dashboard_views:u.profile_display_dashboard_views==null?null:+u.profile_display_dashboard_views}; }
 function secret(){ const s=process.env.JWT_SECRET; if(!s||s.length<32){ if(process.env.NODE_ENV==='production') throw new Error('JWT_SECRET must be at least 32 chars'); return 'dev-only-chaosgram-secret-change-me-32chars';} return s;}
 async function issueTokens(user){
  const access_token=jwt.sign({sub:user.id,username:user.username},secret(),{expiresIn:process.env.JWT_EXPIRES_IN||'1h'});
