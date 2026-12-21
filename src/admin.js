@@ -36,7 +36,7 @@ const CONFIG_DEFAULTS={app_name:'Chaosgram',icon_url:'',splash_url:'',symbol_url
  home_show_stories:true,home_show_follow_pill:true,home_show_counts:true,
  reels_show_counts:true,reels_show_progress:true,reels_autoplay:true,
  inbox_show_notes:true,inbox_show_unread_dot:true,
- search_show_views:true,search_include_reels:true,search_include_posts:true,
+ search_show_views:true,search_include_reels:true,search_include_posts:true,search_mosaic:true,
  profile_show_stats:true,profile_show_reel_views:true,profile_show_symbol:true,
  profile_show_add_banners:true,posts_default_sound:true,posts_show_views_row:true,
  insights_show_engagement:true,insights_show_audience:true,
