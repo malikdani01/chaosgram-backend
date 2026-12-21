@@ -2,7 +2,9 @@ const express=require('express'),bcrypt=require('bcryptjs'),crypto=require('cryp
 const rateLimit=require('express-rate-limit');
 const {query}=require('./db'), {saveMedia}=require('./storage');
 const {id,fail,wrap,publicUser,issueTokens,auth,optionalAuth,meId,notify,page,postSelect,shapePost}=require('./helpers');
+const {router:adminRouter,getConfig}=require('./admin');
 const r=express.Router();
+r.use(adminRouter); // GET /config + /admin/* (src/admin.js)
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:(+process.env.MAX_UPLOAD_MB||100)*1024*1024,files:1},
  fileFilter:(req,file,cb)=>{ const ok=/^(image\/(jpeg|png|webp|gif|heic|heif)|video\/(mp4|webm|quicktime))$/.test(file.mimetype); cb(ok?null:Object.assign(new Error('Only JPG/PNG/WebP/GIF images and MP4/WebM/MOV videos are allowed'),{status:400}),ok); }});
 const authLimiter=rateLimit({windowMs:15*60*1000,limit:30,standardHeaders:true,legacyHeaders:false});
@@ -38,7 +40,7 @@ function demoFields(body){ const out={};
    the signed-in user themselves. publicUser() (helpers.js) whitelists its
    fields and never includes these, so profiles, search, followers, comments
    and posts cannot leak them. */
-const privateDemo=u=>({birth_year:u.birth_year==null?null:+u.birth_year,gender:u.gender||null,country:u.country||null,city:u.city||null,language:u.language||null});
+const privateDemo=u=>({is_admin:!!u.is_admin,birth_year:u.birth_year==null?null:+u.birth_year,gender:u.gender||null,country:u.country||null,city:u.city||null,language:u.language||null});
 /* Natural media size to store with an upload, as [width,height] or [null,null].
    Server-measured dimensions (Cloudinary / header parse, see storage.js) always
    win. Only when the server could not measure the file — a local-driver video,
@@ -66,6 +68,7 @@ r.get('/health',wrap(async(req,res)=>{ await query('SELECT 1'); res.json({ok:tru
 
 /* ---------- Auth (Chaosgram's own accounts) ---------- */
 r.post('/auth/register',authLimiter,wrap(async(req,res)=>{
+ if(!(await getConfig()).registration_open) fail(403,'Registration is closed');
  const username=str(req.body.username,30).toLowerCase(),email=str(req.body.email,254).toLowerCase(),password=String(req.body.password||'');
  if(!/^[a-z0-9._]{3,30}$/.test(username)) fail(400,'Username: 3-30 letters, numbers, dot or underscore');
  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(400,'Valid email required');
@@ -81,6 +84,7 @@ r.post('/auth/login',authLimiter,wrap(async(req,res)=>{
  const login=str(req.body.username||req.body.email||req.body.login,254).toLowerCase();
  const {rows}=await query('SELECT * FROM users WHERE username=$1 OR email=$1',[login]); const u=rows[0];
  if(!u||!(await bcrypt.compare(String(req.body.password||''),u.password_hash))) fail(401,'Wrong username/email or password');
+ if(u.is_disabled) fail(403,'Account disabled');
  res.json({user:{...publicUser(u),...privateDemo(u)},...(await issueTokens(u))}); }));
 r.post('/auth/refresh',wrap(async(req,res)=>{
  const hash=crypto.createHash('sha256').update(String(req.body.refresh_token||'')).digest('hex');
@@ -88,6 +92,7 @@ r.post('/auth/refresh',wrap(async(req,res)=>{
  if(!rows[0]) fail(401,'Invalid refresh token');
  await query('UPDATE refresh_tokens SET revoked_at=now() WHERE id=$1',[rows[0].id]); // rotation
  const u=(await query('SELECT * FROM users WHERE id=$1',[rows[0].user_id])).rows[0];
+ if(!u||u.is_disabled) fail(403,'Account disabled');
  res.json({user:{...publicUser(u),...privateDemo(u)},...(await issueTokens(u))}); }));
 r.post('/auth/logout',auth,wrap(async(req,res)=>{
  if(req.body.refresh_token){const h=crypto.createHash('sha256').update(String(req.body.refresh_token)).digest('hex');
@@ -161,44 +166,51 @@ for(const [name,cond] of [['followers','f.following_id=$1 AND u.id=f.follower_id
 async function createMedia(req,res,kind){
  if(!req.file) fail(400,'Media file is required (form field: media)');
  const type=req.file.mimetype.startsWith('video/')?'video':'image';
+ const cfg=await getConfig(); // admin caption_limit, applied below
  const saved=await saveMedia(req.file,kind==='reel'?'chaosgram/reels':'chaosgram/posts'); const pid=id();
  await query(`INSERT INTO posts(id,user_id,kind,media_url,media_type,caption,audio_label,storage_key,media_width,media_height) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-  [pid,req.user.id,kind,saved.url,type,str(req.body.caption,2200),str(req.body.audio_label,120),saved.key,...mediaDims(saved,req.body)]);
+  [pid,req.user.id,kind,saved.url,type,str(req.body.caption,cfg.caption_limit),str(req.body.audio_label,120),saved.key,...mediaDims(saved,req.body)]);
  res.status(201).json({post:shapePost(await getPost(pid,req.user.id))}); }
 r.post('/posts',auth,upload.single('media'),wrap((req,res)=>createMedia(req,res,req.body.kind==='reel'?'reel':'post')));
 r.post('/reels',auth,upload.single('media'),wrap((req,res)=>createMedia(req,res,'reel')));
 r.get('/feed',auth,wrap(async(req,res)=>{ const {limit,offset}=page(req);
- let {rows}=await query(postSelect(`WHERE p.kind='post' AND (p.user_id=$1 OR p.user_id IN (SELECT following_id FROM follows WHERE follower_id=$1)) ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`),[req.user.id,limit,offset]);
+ // Admin feed_mode: 'everyone' is every user's posts; 'followed' (default)
+ // is own+followed, with the old empty-feed fallback so a new account
+ // still sees something (flagged fallback:true).
+ const everyone=(await getConfig()).feed_mode==='everyone';
+ let {rows}=await query(postSelect(everyone
+  ?`WHERE p.kind='post' AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`
+  :`WHERE p.kind='post' AND NOT p.is_hidden AND (p.user_id=$1 OR p.user_id IN (SELECT following_id FROM follows WHERE follower_id=$1)) ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`),[req.user.id,limit,offset]);
  let fallback=false;
- if(!rows.length&&offset===0){ fallback=true; rows=(await query(postSelect(`WHERE p.kind='post' ORDER BY p.created_at DESC LIMIT $2`),[req.user.id,limit])).rows; }
+ if(!everyone&&!rows.length&&offset===0){ fallback=true; rows=(await query(postSelect(`WHERE p.kind='post' AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2`),[req.user.id,limit])).rows; }
  res.json({posts:rows.map(shapePost),fallback}); }));
 r.get('/reels',optionalAuth,wrap(async(req,res)=>{ const {limit,offset}=page(req);
- const {rows}=await query(postSelect(`WHERE p.kind='reel' ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`),[meId(req),limit,offset]);
+ const {rows}=await query(postSelect(`WHERE p.kind='reel' AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`),[meId(req),limit,offset]);
  res.json({reels:rows.map(shapePost)}); }));
 r.get('/explore',optionalAuth,wrap(async(req,res)=>{ const {limit,offset}=page(req);
- const {rows}=await query(postSelect('ORDER BY p.created_at DESC LIMIT $2 OFFSET $3'),[meId(req),limit,offset]);
+ const {rows}=await query(postSelect('WHERE NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2 OFFSET $3'),[meId(req),limit,offset]);
  res.json({items:rows.map(shapePost)}); }));
 r.get('/search',optionalAuth,wrap(async(req,res)=>{ const q='%'+str(req.query.q,60).toLowerCase()+'%';
  const users=(await query('SELECT * FROM users WHERE lower(username) LIKE $1 OR lower(display_name) LIKE $1 LIMIT 20',[q])).rows;
- const posts=(await query(postSelect('WHERE lower(p.caption) LIKE $2 OR lower(u.username) LIKE $2 ORDER BY p.created_at DESC LIMIT 30'),[meId(req),q])).rows;
+ const posts=(await query(postSelect('WHERE NOT p.is_hidden AND (lower(p.caption) LIKE $2 OR lower(u.username) LIKE $2) ORDER BY p.created_at DESC LIMIT 30'),[meId(req),q])).rows;
  res.json({users:users.map(publicUser),posts:posts.map(shapePost)}); }));
 r.get('/users/:username/posts',optionalAuth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
  const kind=req.query.kind; const {limit,offset}=page(req);
- const {rows}=kind?await query(postSelect('WHERE p.user_id=$2 AND p.kind=$3 ORDER BY p.created_at DESC LIMIT $4 OFFSET $5'),[meId(req),t.id,kind,limit,offset])
-  :await query(postSelect('WHERE p.user_id=$2 ORDER BY p.created_at DESC LIMIT $3 OFFSET $4'),[meId(req),t.id,limit,offset]);
+ const {rows}=kind?await query(postSelect('WHERE p.user_id=$2 AND p.kind=$3 AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $4 OFFSET $5'),[meId(req),t.id,kind,limit,offset])
+  :await query(postSelect('WHERE p.user_id=$2 AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $3 OFFSET $4'),[meId(req),t.id,limit,offset]);
  res.json({posts:rows.map(shapePost)}); }));
 r.get('/users/:username/reels',optionalAuth,wrap(async(req,res)=>{ req.query.kind='reel';
  const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
- const {rows}=await query(postSelect(`WHERE p.user_id=$2 AND p.kind='reel' ORDER BY p.created_at DESC`),[meId(req),t.id]);
+ const {rows}=await query(postSelect(`WHERE p.user_id=$2 AND p.kind='reel' AND NOT p.is_hidden ORDER BY p.created_at DESC`),[meId(req),t.id]);
  res.json({reels:rows.map(shapePost)}); }));
 r.get('/users/:username/reposts',optionalAuth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
  const {limit,offset}=page(req);
- const {rows}=await query(postSelect('JOIN reposts rp ON rp.post_id=p.id AND rp.user_id=$2 ORDER BY rp.created_at DESC LIMIT $3 OFFSET $4'),[meId(req),t.id,limit,offset]);
+ const {rows}=await query(postSelect('JOIN reposts rp ON rp.post_id=p.id AND rp.user_id=$2 WHERE NOT p.is_hidden ORDER BY rp.created_at DESC LIMIT $3 OFFSET $4'),[meId(req),t.id,limit,offset]);
  const posts=rows.map(shapePost); res.json({posts,reposts:posts}); })); // same list under both keys
 // Reading a post no longer counts a view: this GET is anonymous and is also
 // called for images/details, so bumping here (as it used to) inflated the
 // number on every open. Views are registered only by POST /posts/:id/view.
-r.get('/posts/:id',optionalAuth,wrap(async(req,res)=>{ const p=await getPost(req.params.id,meId(req)); if(!p)fail(404,'Post not found');
+r.get('/posts/:id',optionalAuth,wrap(async(req,res)=>{ const p=await getPost(req.params.id,meId(req)); if(!p||(p.is_hidden&&p.user_id!==meId(req)))fail(404,'Post not found'); // admin-hidden: owner only
  res.json({post:shapePost(p)}); }));
 r.delete('/posts/:id',auth,wrap(async(req,res)=>{ const x=await query('DELETE FROM posts WHERE id=$1 AND user_id=$2 RETURNING id',[req.params.id,req.user.id]);
  if(!x.rows.length)fail(404,'Post not found or not yours'); res.json({ok:true}); }));
@@ -415,7 +427,7 @@ r.get('/me/dashboard',auth,wrap(async(req,res)=>{
   countries:topOf('country'),cities:topOf('city'),languages:topOf('language'),active};
  d.period=period;
  res.json({dashboard:d}); }));
-r.get('/me/saved',auth,wrap(async(req,res)=>{ const {rows}=await query(postSelect('JOIN saves sv ON sv.post_id=p.id AND sv.user_id=$1 ORDER BY sv.created_at DESC'),[req.user.id]);
+r.get('/me/saved',auth,wrap(async(req,res)=>{ const {rows}=await query(postSelect('JOIN saves sv ON sv.post_id=p.id AND sv.user_id=$1 WHERE NOT p.is_hidden ORDER BY sv.created_at DESC'),[req.user.id]);
  res.json({posts:rows.map(shapePost)}); }));
 /* Reposts / shares (posts and reels alike). Reposting your own post is allowed;
    notify() already skips self-notifications. Like likes, POST is idempotent
@@ -585,8 +597,10 @@ r.delete('/comments/:id',auth,wrap(async(req,res)=>{ const x=await query('DELETE
 /* Stories */
 r.post('/stories',auth,upload.single('media'),wrap(async(req,res)=>{ if(!req.file)fail(400,'Media file required');
  const s=await saveMedia(req.file,'chaosgram/stories'),sid=id();
- await query('INSERT INTO stories(id,user_id,media_url,media_type,storage_key,media_width,media_height) VALUES($1,$2,$3,$4,$5,$6,$7)',
-  [sid,req.user.id,s.url,req.file.mimetype.startsWith('video/')?'video':'image',s.key,...mediaDims(s,req.body)]);
+ const hours=(await getConfig()).story_hours; // admin-set lifetime, default 24
+ await query(`INSERT INTO stories(id,user_id,media_url,media_type,storage_key,media_width,media_height,expires_at)
+  VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(hours=>$8))`,
+  [sid,req.user.id,s.url,req.file.mimetype.startsWith('video/')?'video':'image',s.key,...mediaDims(s,req.body),hours]);
  res.status(201).json({story:(await query('SELECT * FROM stories WHERE id=$1',[sid])).rows[0]}); }));
 r.get('/stories',auth,wrap(async(req,res)=>{ const {rows}=await query(
  `SELECT s.id,s.user_id,s.media_url,s.media_type,s.media_width,s.media_height,s.created_at,s.expires_at,u.username,u.avatar_url,u.is_verified FROM stories s JOIN users u ON u.id=s.user_id

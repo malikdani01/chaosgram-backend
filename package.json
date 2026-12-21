@@ -12,7 +12,7 @@
     "seed": "node scripts/seed.js",
     "backup": "bash scripts/backup.sh",
     "restore": "bash scripts/restore.sh",
-    "test": "node tests/api.test.js"
+    "test": "node tests/api.test.js && node tests/admin.test.js"
   },
   "engines": {
     "node": ">=20"
