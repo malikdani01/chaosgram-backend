@@ -89,7 +89,7 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('feature/text/number defaults',fc.feature_stories===true&&fc.feature_reels===true&&fc.feature_messages===true&&
    fc.feature_insights===true&&fc.feature_dashboard===true&&fc.feature_boost===true&&fc.feature_highlights===true&&
    fc.search_placeholder==='Search with AI'&&fc.inbox_search_placeholder==='Search or ask AI'&&
-   fc.accent_color==='#0095f6'&&fc.caption_limit===2200&&fc.upload_max_mb===50&&fc.story_hours===24&&
+   fc.accent_color==='#0095f6'&&fc.caption_limit===10000&&fc.upload_max_mb===100&&fc.story_hours===24&&
    fc.feed_mode==='followed'&&fc.announcement_banner===''&&fc.maintenance_message===''&&fc.support_email===''&&
    fc.terms_text===''&&fc.privacy_text===''&&fc.default_avatar_url==='');
   let fp=await call('PUT','/admin/config',{token:A,body:{feature_boost:false,accent_color:'#ff0000',
@@ -112,7 +112,7 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   let st48=await call('POST','/stories',{token:A,form:mk('')});
   const hrs=(new Date(st48.j.story.expires_at)-new Date(st48.j.story.created_at))/3600000;
   ok('story_hours enforced (48h)',hrs>47.9&&hrs<48.1);
-  await call('PUT','/admin/config',{token:A,body:{feed_mode:'followed',caption_limit:2200,story_hours:24,feature_boost:true}});
+  await call('PUT','/admin/config',{token:A,body:{feed_mode:'followed',caption_limit:10000,upload_max_mb:100,story_hours:24,feature_boost:true}});
 
   // per-page controls: exact defaults, PUT types/ranges/lengths, server enforcement
   const PAGE_BOOLS=['feature_search','feature_comments','feature_likes','feature_reposts','feature_shares',
@@ -128,8 +128,23 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('per-page text defaults',pc.reels_title==='Reels'&&pc.profile_dashboard_text==='Your dashboard'&&
    pc.boost_button_text==='Boost post'&&pc.notifications_title==='Notifications'&&
    pc.comments_title==='Comments'&&pc.home_empty_text===''&&pc.login_subtitle===''&&pc.signup_subtitle==='');
-  ok('per-page number defaults',pc.comment_limit===1000&&pc.message_limit===2000&&pc.bio_limit===300&&
-   pc.insights_min_people===3&&pc.explore_limit===60);
+  ok('per-page number defaults (v53: big, no limitation)',pc.comment_limit===5000&&pc.message_limit===10000&&pc.bio_limit===1000&&
+   pc.insights_min_people===3&&pc.explore_limit===200&&pc.caption_limit===10000&&pc.upload_max_mb===100&&pc.story_hours===24);
+  // v53 full controls: 47 new bools, all true except comments_newest_first
+  const V53_BOOLS=['double_tap_like','feature_follows','nav_show_inbox_badge','comments_show_timestamps',
+   'home_autoplay_videos','home_videos_muted','home_show_caption','home_show_comments_line',
+   'home_show_timestamp','home_show_filter','home_show_create_button','home_show_notifications_heart',
+   'home_include_videos','home_include_photos','reels_show_caption','reels_show_follow_button',
+   'reels_show_audio_line','reels_show_create_button','reels_show_friends','reels_loop_videos',
+   'inbox_show_tabs','inbox_show_search','inbox_show_filter','inbox_show_compose','inbox_show_timestamps',
+   'search_show_users','search_show_saved_button','profile_tab_reels','profile_tab_reposts',
+   'profile_tab_tagged','profile_show_share_button','profile_show_dashboard_card','profile_show_note_bubble',
+   'profile_show_bio','profile_show_create_button','posts_show_caption','posts_show_timestamp',
+   'posts_autoplay_videos','stories_show_ring','insights_show_boost_row','yourdash_show_tools',
+   'create_show_post_option','create_show_reel_option','create_show_story_option',
+   'signup_show_optional_fields','signup_show_bio'];
+  ok('46 v53 bools default true, comments_newest_first false',V53_BOOLS.length===46&&
+   V53_BOOLS.every(k=>pc[k]===true)&&pc.comments_newest_first===false);
   let pp=await call('PUT','/admin/config',{token:A,body:{home_show_counts:false,reels_autoplay:false,
    reels_title:'Clips',boost_button_text:'Promote',home_empty_text:'Follow someone to start',
    login_subtitle:'Welcome back',signup_subtitle:'Join us',notifications_title:'Alerts',
@@ -152,11 +167,14 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
    (await call('PUT','/admin/config',{token:A,body:{insights_min_people:2}})).s===400&&
    (await call('PUT','/admin/config',{token:A,body:{insights_min_people:101}})).s===400&&
    (await call('PUT','/admin/config',{token:A,body:{explore_limit:5}})).s===400&&
-   (await call('PUT','/admin/config',{token:A,body:{explore_limit:201}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{explore_limit:501}})).s===400&&
    (await call('PUT','/admin/config',{token:A,body:{comment_limit:0}})).s===400&&
-   (await call('PUT','/admin/config',{token:A,body:{comment_limit:5001}})).s===400&&
-   (await call('PUT','/admin/config',{token:A,body:{message_limit:10001}})).s===400&&
-   (await call('PUT','/admin/config',{token:A,body:{bio_limit:1001}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{comment_limit:20001}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{message_limit:50001}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{caption_limit:50001}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{upload_max_mb:101}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{story_hours:721}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{bio_limit:5001}})).s===400&&
    (await call('PUT','/admin/config',{token:A,body:{feature_likes:'yes'}})).s===400);
   const setCfg=body=>call('PUT','/admin/config',{token:A,body});
 
@@ -193,7 +211,7 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
    password:'password123',bio:'a signup bio that is far too long'}});
   ok('bio_limit on signup',bioReg.s===201&&bioReg.j.user.bio.length===10);
   await call('DELETE',`/admin/users/${bioReg.j.user.id}`,{token:A}); // later counts stay as they were
-  await setCfg({comment_limit:1000,message_limit:2000,bio_limit:300});
+  await setCfg({comment_limit:5000,message_limit:10000,bio_limit:1000});
 
   // creation switches
   await setCfg({feature_stories:false});
@@ -219,7 +237,7 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
    (await call('GET','/explore')).j.items.length===6&&
    (await call('GET','/explore?limit=100')).j.items.length===6&&
    (await call('GET','/explore?limit=2')).j.items.length===2);
-  await setCfg({explore_limit:60});
+  await setCfg({explore_limit:200});
   ok('explore_limit restored',(await call('GET','/explore')).j.items.length===exploreAll);
 
   // insights_min_people: 3 real viewers with a country on the admin's own post
@@ -264,6 +282,61 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   const lid=(await call('GET','/admin/users?q=late',{token:A})).j.users[0].id;
   ok('delete user',(await call('DELETE',`/admin/users/${lid}`,{token:A})).j.ok===true&&
    (await call('GET','/users/late.user')).s===404);
+  // v53: switch round-trip, real ceilings end to end, follows + comment order.
+  // (Only owner.one + real.user are left by now; own post still exists.)
+  let v53=await setCfg({double_tap_like:false,home_videos_muted:false,profile_tab_tagged:false,
+   stories_show_ring:false,create_show_reel_option:false,signup_show_bio:false,comments_newest_first:true});
+  ok('v53 switches PUT round-trip',v53.j.double_tap_like===false&&v53.j.home_videos_muted===false&&
+   v53.j.profile_tab_tagged===false&&v53.j.stories_show_ring===false&&v53.j.create_show_reel_option===false&&
+   v53.j.signup_show_bio===false&&v53.j.comments_newest_first===true&&v53.j.feature_follows===true);
+  ok('v53 switch bad type 400',(await setCfg({double_tap_like:'yes'})).s===400);
+  await setCfg({double_tap_like:true,home_videos_muted:true,profile_tab_tagged:true,stories_show_ring:true,
+   create_show_reel_option:true,signup_show_bio:true,comments_newest_first:false});
+  let ceil=await setCfg({caption_limit:50000,comment_limit:20000,message_limit:50000,bio_limit:5000,
+   explore_limit:500,upload_max_mb:100,story_hours:720});
+  ok('v53 ceilings accepted',ceil.s===200&&ceil.j.caption_limit===50000&&ceil.j.comment_limit===20000&&
+   ceil.j.message_limit===50000&&ceil.j.bio_limit===5000&&ceil.j.explore_limit===500&&
+   ceil.j.upload_max_mb===100&&ceil.j.story_hours===720);
+  // No smaller hardcoded cap anywhere under the config: a 20000-char comment
+  // also proves migration 010 widened the old 2200 database CHECK.
+  let longComment=await call('POST',`/posts/${own.j.post.id}/comments`,{token:C,body:{body:'c'.repeat(20000)}});
+  ok('20000-char comment stored whole',longComment.s===201&&longComment.j.comment.body.length===20000);
+  let longPost=await call('POST','/posts',{token:A,form:mk('x'.repeat(50000))});
+  ok('50000-char caption stored whole',longPost.s===201&&longPost.j.post.caption.length===50000);
+  const conv2=(await call('POST','/conversations',{token:C,body:{username:'owner.one'}})).j.conversation.id;
+  let longMsg=await call('POST',`/conversations/${conv2}/messages`,{token:C,body:{body:'m'.repeat(50000)}});
+  ok('50000-char message stored whole',longMsg.s===201&&longMsg.j.message.body.length===50000);
+  ok('5000-char bio stored whole',
+   (await call('PATCH','/users/me/profile',{token:C,body:{bio:'b'.repeat(5000)}})).j.user.bio.length===5000);
+  let back=await setCfg({caption_limit:10000,comment_limit:5000,message_limit:10000,bio_limit:1000,
+   explore_limit:200,upload_max_mb:100,story_hours:24});
+  ok('v53 defaults restored',back.j.caption_limit===10000&&back.j.comment_limit===5000&&
+   back.j.message_limit===10000&&back.j.bio_limit===1000&&back.j.explore_limit===200&&back.j.story_hours===24);
+
+  // feature_follows: creating a follow 403s, unfollowing always works
+  ok('real.user follows owner (setup)',(await call('POST','/users/owner.one/follow',{token:C})).j.is_following===true);
+  await setCfg({feature_follows:false});
+  ok('unfollow still works while follows off',
+   (await call('DELETE','/users/owner.one/follow',{token:C})).j.is_following===false);
+  let fOff=await call('POST','/users/owner.one/follow',{token:C});
+  ok('follows off 403, no admin bypass',fOff.s===403&&fOff.j.error==='Follows are turned off'&&
+   (await call('POST','/users/real.user/follow',{token:A})).s===403);
+  await setCfg({feature_follows:true});
+  ok('follows back on at once',(await call('POST','/users/owner.one/follow',{token:C})).j.is_following===true);
+
+  // comments_newest_first: server ORDER BY, default oldest first
+  let orderPost=(await call('POST','/posts',{token:A,form:mk('order check')})).j.post.id;
+  await call('POST',`/posts/${orderPost}/comments`,{token:C,body:{body:'first comment'}});
+  await new Promise(res=>setTimeout(res,25)); // distinct created_at, no tie
+  await call('POST',`/posts/${orderPost}/comments`,{token:C,body:{body:'second comment'}});
+  ok('comments oldest first by default',
+   (await call('GET',`/posts/${orderPost}/comments`)).j.comments.map(x=>x.body).join('|')==='first comment|second comment');
+  await setCfg({comments_newest_first:true});
+  ok('comments newest first when switched on',
+   (await call('GET',`/posts/${orderPost}/comments`)).j.comments.map(x=>x.body).join('|')==='second comment|first comment');
+  await setCfg({comments_newest_first:false});
+  ok('comments back to oldest first',
+   (await call('GET',`/posts/${orderPost}/comments`)).j.comments[0].body==='first comment');
   console.log(`\n${n}/${n} admin tests PASS`);
  } finally { srv.close(); await close(); }
 })().catch(e=>{console.error('TEST FAILURE',e);process.exit(1);});

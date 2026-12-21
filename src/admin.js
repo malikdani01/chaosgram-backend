@@ -13,18 +13,22 @@ const str=(v,max)=>String(v??'').trim().slice(0,max);
    caption_limit, story_hours, the create/action switches
    (feature_create_posts, feature_reels, feature_stories,
    feature_messages, feature_comments, feature_likes, feature_reposts,
-   feature_shares, feature_saves), comment/message/bio limits,
-   explore_limit and insights_min_people. The rest (per-page show/hide
-   switches, texts, colour, upload_max_mb, maintenance) the app reads
-   and respects -- note the
-   hard upload ceiling stays the MAX_UPLOAD_MB env (100) in multer, so
-   upload_max_mb above that cannot actually be reached. */
+   feature_shares, feature_saves, feature_follows), comment/message/bio
+   limits, explore_limit, insights_min_people and comments_newest_first
+   (the GET comments ORDER BY). Everything else here -- every per-page
+   show/hide and behaviour switch (v53 included), texts, colour,
+   upload_max_mb, maintenance -- is the FRONTEND's responsibility: the
+   app reads GET /config and shows/hides accordingly, the server does
+   not re-check it. Note the hard upload ceiling stays the
+   MAX_UPLOAD_MB env (100, render.yaml) in multer, which is exactly the
+   top of upload_max_mb's range; Cloudinary free may still reject a
+   big file itself (~100MB video, ~10MB image). */
 const CONFIG_DEFAULTS={app_name:'Chaosgram',icon_url:'',splash_url:'',symbol_url:'',
  logo_url:'',registration_open:true,maintenance:false,
  feature_stories:true,feature_reels:true,feature_messages:true,feature_insights:true,
  feature_dashboard:true,feature_boost:true,feature_highlights:true,
  search_placeholder:'Search with AI',inbox_search_placeholder:'Search or ask AI',
- accent_color:'#0095f6',caption_limit:2200,upload_max_mb:50,story_hours:24,
+ accent_color:'#0095f6',caption_limit:10000,upload_max_mb:100,story_hours:24,
  feed_mode:'followed',announcement_banner:'',maintenance_message:'',support_email:'',
  terms_text:'',privacy_text:'',default_avatar_url:'',
  // Per-page controls. Show/hide switches and texts are the app's to
@@ -45,13 +49,40 @@ const CONFIG_DEFAULTS={app_name:'Chaosgram',icon_url:'',splash_url:'',symbol_url
  reels_title:'Reels',profile_dashboard_text:'Your dashboard',boost_button_text:'Boost post',
  notifications_title:'Notifications',comments_title:'Comments',
  home_empty_text:'',login_subtitle:'',signup_subtitle:'',
- comment_limit:1000,message_limit:2000,bio_limit:300,insights_min_people:3,explore_limit:60};
+ comment_limit:5000,message_limit:10000,bio_limit:1000,insights_min_people:3,explore_limit:200,
+ // v53 full controls. Owner's call: no limitation by default, he sets
+ // things himself later, so every switch defaults to the app as built
+ // (true, except comments_newest_first: false = the original
+ // oldest-first list). Only feature_follows and comments_newest_first
+ // are enforced in src/api.js; the rest are show/hide/behaviour the
+ // frontend respects from GET /config (see the note at the top).
+ double_tap_like:true,feature_follows:true,nav_show_inbox_badge:true,
+ comments_newest_first:false,comments_show_timestamps:true,
+ home_autoplay_videos:true,home_videos_muted:true,home_show_caption:true,
+ home_show_comments_line:true,home_show_timestamp:true,home_show_filter:true,
+ home_show_create_button:true,home_show_notifications_heart:true,
+ home_include_videos:true,home_include_photos:true,
+ reels_show_caption:true,reels_show_follow_button:true,reels_show_audio_line:true,
+ reels_show_create_button:true,reels_show_friends:true,reels_loop_videos:true,
+ inbox_show_tabs:true,inbox_show_search:true,inbox_show_filter:true,
+ inbox_show_compose:true,inbox_show_timestamps:true,
+ search_show_users:true,search_show_saved_button:true,
+ profile_tab_reels:true,profile_tab_reposts:true,profile_tab_tagged:true,
+ profile_show_share_button:true,profile_show_dashboard_card:true,
+ profile_show_note_bubble:true,profile_show_bio:true,profile_show_create_button:true,
+ posts_show_caption:true,posts_show_timestamp:true,posts_autoplay_videos:true,
+ stories_show_ring:true,insights_show_boost_row:true,yourdash_show_tools:true,
+ create_show_post_option:true,create_show_reel_option:true,create_show_story_option:true,
+ signup_show_optional_fields:true,signup_show_bio:true};
 const CONFIG_BOOLS=Object.keys(CONFIG_DEFAULTS).filter(k=>typeof CONFIG_DEFAULTS[k]==='boolean');
 // sane ranges, PUT enforces. insights_min_people can only go UP from 3:
 // that floor is what stops audience aggregates naming individual viewers.
-const CONFIG_NUMBERS={caption_limit:[1,10000],upload_max_mb:[1,500],story_hours:[1,720],
- comment_limit:[1,5000],message_limit:[1,10000],bio_limit:[1,1000],
- insights_min_people:[3,100],explore_limit:[6,200]};
+// v53 ceilings are the real ones, not taste: upload_max_mb tops out at
+// multer's MAX_UPLOAD_MB (100), comment_limit at the comments CHECK
+// widened in migration 010 (20000); caption/message/bio are plain TEXT.
+const CONFIG_NUMBERS={caption_limit:[1,50000],upload_max_mb:[1,100],story_hours:[1,720],
+ comment_limit:[1,20000],message_limit:[1,50000],bio_limit:[1,5000],
+ insights_min_people:[3,100],explore_limit:[6,500]};
 const CONFIG_LENGTHS={app_name:60,search_placeholder:80,inbox_search_placeholder:80,
  accent_color:32,announcement_banner:500,maintenance_message:500,support_email:254,
  terms_text:20000,privacy_text:20000,

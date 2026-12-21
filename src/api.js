@@ -11,7 +11,7 @@ const authLimiter=rateLimit({windowMs:15*60*1000,limit:30,standardHeaders:true,l
 const str=(v,max)=>String(v??'').trim().slice(0,max);
 /* Admin action switches, enforced here and not just hidden in the app:
    an old cached phone still gets a clean 403. Only CREATING is blocked --
-   unliking, unsaving, un-reposting and deleting your own comment always
+   unliking, unsaving, un-reposting, unfollowing and deleting your own comment always
    work, and old conversations/comments stay readable. No admin bypass:
    the switch is the switch (maintenance is the admin's own door).
    Returns the config, so callers that also need a limit read it once
@@ -142,7 +142,9 @@ r.patch('/users/me/profile',auth,upload.single('avatar'),wrap(async(req,res)=>{
    an error, so a stale id never blocks a follow or a profile open. */
 async function ownPostId(postId,userId){ if(!postId)return null;
  return (await query('SELECT id FROM posts WHERE id=$1 AND user_id=$2',[String(postId),userId])).rows[0]?.id||null; }
-r.post('/users/:username/follow',auth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
+r.post('/users/:username/follow',auth,wrap(async(req,res)=>{
+ await featureOn('feature_follows','Follows are turned off'); // creating only: DELETE below always works
+ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
  if(t.id===req.user.id)fail(400,'You cannot follow yourself');
  // Optional body.post_id: the post/reel this follow came from (insights).
  // Written on insert only -- following again while already following keeps
@@ -607,8 +609,12 @@ r.get('/posts/:id/insights',auth,wrap(async(req,res)=>{ const p=await getPost(re
   retention, skip_rate:sessions?r1(+totals.skips/sessions*100):0,
   like_events, duration_seconds:+totals.duration_seconds,
   audience:await audienceFor(p.id) }}); }));
-r.get('/posts/:id/comments',optionalAuth,wrap(async(req,res)=>{ const {rows}=await query(
- `SELECT c.*,u.username,u.display_name,u.avatar_url,u.is_verified FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=$1 ORDER BY c.created_at`,[req.params.id]);
+r.get('/posts/:id/comments',optionalAuth,wrap(async(req,res)=>{
+ // Admin comments_newest_first (default false = oldest first, as built).
+ // The direction is picked from two fixed strings, never from input.
+ const dir=(await getConfig()).comments_newest_first?'DESC':'ASC';
+ const {rows}=await query(
+ `SELECT c.*,u.username,u.display_name,u.avatar_url,u.is_verified FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=$1 ORDER BY c.created_at ${dir}`,[req.params.id]);
  res.json({comments:rows}); }));
 r.post('/posts/:id/comments',auth,wrap(async(req,res)=>{
  const cfg=await featureOn('feature_comments','Comments are turned off');

@@ -11,7 +11,9 @@ app.use(helmet({crossOriginResourcePolicy:{policy:'cross-origin'}}));
 const origins=new Set((process.env.CORS_ORIGINS||'').split(',').map(s=>s.trim().replace(/\/+$/,'')).filter(s=>s&&s!=='*'));
 if(process.env.NODE_ENV!=='production') for(const o of ['http://localhost:8000','http://127.0.0.1:8000']) origins.add(o);
 app.use(cors({origin:(o,cb)=>cb(null,!o||origins.has(o)),credentials:true})); // no Origin = curl/health check, not a browser
-app.use(express.json({limit:'2mb'})); app.use(express.urlencoded({extended:true}));
+// 2mb both ways: the urlencoded default (100kb) would be a hidden cap under
+// the admin text limits (a 50000-char message/caption in a non-Latin script).
+app.use(express.json({limit:'2mb'})); app.use(express.urlencoded({extended:true,limit:'2mb'}));
 app.use((req,res,next)=>{const t=Date.now();res.on('finish',()=>console.log(`${req.method} ${req.path} ${res.statusCode} ${Date.now()-t}ms`));next();}); // never logs bodies/tokens
 app.use('/uploads',express.static(path.join(__dirname,'..',process.env.UPLOAD_DIR||'uploads')));
 app.get('/',(req,res)=>res.json({service:'chaosgram-api',health:'/api/health',docs:'See API.md'}));
