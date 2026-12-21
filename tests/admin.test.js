@@ -114,6 +114,136 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('story_hours enforced (48h)',hrs>47.9&&hrs<48.1);
   await call('PUT','/admin/config',{token:A,body:{feed_mode:'followed',caption_limit:2200,story_hours:24,feature_boost:true}});
 
+  // per-page controls: exact defaults, PUT types/ranges/lengths, server enforcement
+  const PAGE_BOOLS=['feature_search','feature_comments','feature_likes','feature_reposts','feature_shares',
+   'feature_saves','feature_notifications','feature_create_posts','feature_notes','show_verified_ticks',
+   'home_show_stories','home_show_follow_pill','home_show_counts','reels_show_counts','reels_show_progress',
+   'reels_autoplay','inbox_show_notes','inbox_show_unread_dot','search_show_views','search_include_reels',
+   'search_include_posts','profile_show_stats','profile_show_reel_views','profile_show_symbol',
+   'profile_show_add_banners','posts_default_sound','posts_show_views_row','insights_show_engagement',
+   'insights_show_audience','yourdash_show_performance','yourdash_show_content','yourdash_show_audience',
+   'notifications_show_badge','stories_show_your_story'];
+  let pc=(await call('GET','/config')).j;
+  ok('34 per-page bools default true',PAGE_BOOLS.length===34&&PAGE_BOOLS.every(k=>pc[k]===true));
+  ok('per-page text defaults',pc.reels_title==='Reels'&&pc.profile_dashboard_text==='Your dashboard'&&
+   pc.boost_button_text==='Boost post'&&pc.notifications_title==='Notifications'&&
+   pc.comments_title==='Comments'&&pc.home_empty_text===''&&pc.login_subtitle===''&&pc.signup_subtitle==='');
+  ok('per-page number defaults',pc.comment_limit===1000&&pc.message_limit===2000&&pc.bio_limit===300&&
+   pc.insights_min_people===3&&pc.explore_limit===60);
+  let pp=await call('PUT','/admin/config',{token:A,body:{home_show_counts:false,reels_autoplay:false,
+   reels_title:'Clips',boost_button_text:'Promote',home_empty_text:'Follow someone to start',
+   login_subtitle:'Welcome back',signup_subtitle:'Join us',notifications_title:'Alerts',
+   comments_title:'Replies',profile_dashboard_text:'My numbers'}});
+  ok('per-page PUT round-trip',pp.j.home_show_counts===false&&pp.j.reels_autoplay===false&&
+   pp.j.reels_title==='Clips'&&pp.j.boost_button_text==='Promote'&&
+   pp.j.home_empty_text==='Follow someone to start'&&pp.j.login_subtitle==='Welcome back'&&
+   pp.j.signup_subtitle==='Join us'&&pp.j.notifications_title==='Alerts'&&
+   pp.j.comments_title==='Replies'&&pp.j.profile_dashboard_text==='My numbers');
+  let pl=await call('PUT','/admin/config',{token:A,body:{reels_title:'x'.repeat(200),
+   profile_dashboard_text:'y'.repeat(200),home_empty_text:'z'.repeat(500),login_subtitle:'w'.repeat(500)}});
+  ok('text lengths capped 60/80/300/200',pl.j.reels_title.length===60&&
+   pl.j.profile_dashboard_text.length===80&&pl.j.home_empty_text.length===300&&pl.j.login_subtitle.length===200);
+  let pb=await call('PUT','/admin/config',{token:A,body:{reels_title:'  ',home_show_counts:true,reels_autoplay:true,
+   profile_dashboard_text:'Your dashboard',boost_button_text:'Boost post',notifications_title:'Notifications',
+   comments_title:'Comments',home_empty_text:'',login_subtitle:'',signup_subtitle:''}});
+  ok('blanked title reads as default, empty-able texts stay empty',pb.j.reels_title==='Reels'&&
+   pb.j.home_empty_text===''&&pb.j.login_subtitle==='');
+  ok('bad ranges/types 400 (incl. insights floor 3)',
+   (await call('PUT','/admin/config',{token:A,body:{insights_min_people:2}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{insights_min_people:101}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{explore_limit:5}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{explore_limit:201}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{comment_limit:0}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{comment_limit:5001}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{message_limit:10001}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{bio_limit:1001}})).s===400&&
+   (await call('PUT','/admin/config',{token:A,body:{feature_likes:'yes'}})).s===400);
+  const setCfg=body=>call('PUT','/admin/config',{token:A,body});
+
+  // action switches off: creating 403s with a clean message, undoing/reading still work
+  const conv=await call('POST','/conversations',{token:C,body:{username:'ali.frames'}});
+  const convId=conv.j.conversation.id;
+  await setCfg({feature_comments:false,feature_likes:false,feature_reposts:false,
+   feature_shares:false,feature_saves:false,feature_messages:false});
+  let off1=await call('POST',`/posts/${pid}/comments`,{token:C,body:{body:'hi'}});
+  ok('comments off 403',off1.s===403&&off1.j.error==='Comments are turned off');
+  ok('likes/reposts/shares/saves off 403',
+   (await call('POST',`/posts/${pid}/like`,{token:C})).j.error==='Likes are turned off'&&
+   (await call('POST',`/posts/${pid}/repost`,{token:C})).s===403&&
+   (await call('POST',`/posts/${pid}/share`,{token:C})).s===403&&
+   (await call('POST',`/posts/${pid}/save`,{token:C})).s===403);
+  ok('no admin bypass: admin like also 403',(await call('POST',`/posts/${pid}/like`,{token:A})).s===403);
+  ok('unlike still works while off',(await call('DELETE',`/posts/${pid}/like`,{token:C})).s===200);
+  ok('messages off: send + new conversation 403, reading fine',
+   (await call('POST',`/conversations/${convId}/messages`,{token:C,body:{body:'salam'}})).s===403&&
+   (await call('POST','/conversations',{token:C,body:{username:'owner.one'}})).s===403&&
+   (await call('GET','/conversations',{token:C})).s===200);
+  await setCfg({feature_comments:true,feature_likes:true,feature_reposts:true,feature_shares:true,
+   feature_saves:true,feature_messages:true,comment_limit:10,message_limit:12,bio_limit:10});
+  ok('switches back on work at once (cache cleared by PUT)',
+   (await call('POST',`/posts/${pid}/like`,{token:C})).s===200&&
+   (await call('POST',`/posts/${pid}/share`,{token:C})).s===200);
+  let cm=await call('POST',`/posts/${pid}/comments`,{token:C,body:{body:'this comment is much longer than ten'}});
+  ok('comment_limit cuts to 10',cm.s===201&&cm.j.comment.body.length===10);
+  let ms=await call('POST',`/conversations/${convId}/messages`,{token:C,body:{body:'this message is much longer than twelve'}});
+  ok('message_limit cuts to 12',ms.s===201&&ms.j.message.body.length===12);
+  ok('bio_limit on profile edit',
+   (await call('PATCH','/users/me/profile',{token:C,body:{bio:'a bio that is far too long'}})).j.user.bio.length===10);
+  let bioReg=await call('POST','/auth/register',{body:{username:'bio.user',email:'bio.user@example.com',
+   password:'password123',bio:'a signup bio that is far too long'}});
+  ok('bio_limit on signup',bioReg.s===201&&bioReg.j.user.bio.length===10);
+  await call('DELETE',`/admin/users/${bioReg.j.user.id}`,{token:A}); // later counts stay as they were
+  await setCfg({comment_limit:1000,message_limit:2000,bio_limit:300});
+
+  // creation switches
+  await setCfg({feature_stories:false});
+  ok('stories off 403',(await call('POST','/stories',{token:C,form:mk('')})).s===403);
+  await setCfg({feature_stories:true,feature_reels:false});
+  ok('reels off 403 both doors, plain post still fine',
+   (await call('POST','/reels',{token:C,form:mk('r')})).s===403&&
+   (await call('POST','/posts',{token:C,form:mk('r','reel')})).s===403&&
+   (await call('POST','/posts',{token:C,form:mk('plain photo')})).s===201);
+  await setCfg({feature_reels:true,feature_create_posts:false});
+  let cp=await call('POST','/posts',{token:C,form:mk('x')});
+  ok('create_posts off 403 posts+reels',cp.s===403&&cp.j.error==='Creating posts is turned off'&&
+   (await call('POST','/reels',{token:C,form:mk('x')})).s===403);
+  ok('story still allowed when only posts are off',(await call('POST','/stories',{token:C,form:mk('')})).s===201);
+  await setCfg({feature_create_posts:true});
+
+  // explore_limit: default size and ceiling
+  while((await call('GET','/explore?limit=200')).j.items.length<8)
+   await call('POST','/posts',{token:A,form:mk('fill')});
+  const exploreAll=(await call('GET','/explore?limit=200')).j.items.length;
+  await setCfg({explore_limit:6});
+  ok('explore_limit caps default and greedy limit, smaller limit honoured',
+   (await call('GET','/explore')).j.items.length===6&&
+   (await call('GET','/explore?limit=100')).j.items.length===6&&
+   (await call('GET','/explore?limit=2')).j.items.length===2);
+  await setCfg({explore_limit:60});
+  ok('explore_limit restored',(await call('GET','/explore')).j.items.length===exploreAll);
+
+  // insights_min_people: 3 real viewers with a country on the admin's own post
+  const L=(await call('POST','/auth/login',{body:{username:'late.user',password:'password123'}})).j.access_token;
+  for(const t of [B,C,L]){
+   await call('PATCH','/users/me/profile',{token:t,body:{country:'Pakistan'}});
+   await call('POST',`/posts/${own.j.post.id}/view`,{token:t,body:{source:'home'}}); }
+  let ins=(await call('GET',`/posts/${own.j.post.id}/insights`,{token:A})).j.insights;
+  ok('audience shown at min 3',ins.audience.country_sample===3&&
+   ins.audience.country.length===1&&ins.audience.country[0].count===3);
+  await setCfg({insights_min_people:4});
+  ins=(await call('GET',`/posts/${own.j.post.id}/insights`,{token:A})).j.insights;
+  ok('audience withheld at min 4, sample still honest',ins.audience.country.length===0&&
+   ins.audience.country_sample===3);
+  // dashboard demographics follow the same floor: 3 followers with a country
+  for(const t of [B,C,L]) await call('POST','/users/owner.one/follow',{token:t});
+  let dash=(await call('GET','/me/dashboard',{token:A})).j.dashboard;
+  ok('dashboard countries withheld at min 4',dash.period.audience.countries.sample===3&&
+   dash.period.audience.countries.items.length===0);
+  await setCfg({insights_min_people:3});
+  dash=(await call('GET','/me/dashboard',{token:A})).j.dashboard;
+  ok('dashboard countries shown back at min 3',dash.period.audience.countries.items.length===1&&
+   dash.period.audience.countries.items[0].count===3);
+
   // disable: login + refresh blocked, re-enable restores
   const cRefresh=c.j.refresh_token;
   await call('PATCH',`/admin/users/${cid}`,{token:A,body:{is_disabled:true}});

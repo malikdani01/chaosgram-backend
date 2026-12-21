@@ -9,6 +9,15 @@ const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:(+process.e
  fileFilter:(req,file,cb)=>{ const ok=/^(image\/(jpeg|png|webp|gif|heic|heif)|video\/(mp4|webm|quicktime))$/.test(file.mimetype); cb(ok?null:Object.assign(new Error('Only JPG/PNG/WebP/GIF images and MP4/WebM/MOV videos are allowed'),{status:400}),ok); }});
 const authLimiter=rateLimit({windowMs:15*60*1000,limit:30,standardHeaders:true,legacyHeaders:false});
 const str=(v,max)=>String(v??'').trim().slice(0,max);
+/* Admin action switches, enforced here and not just hidden in the app:
+   an old cached phone still gets a clean 403. Only CREATING is blocked --
+   unliking, unsaving, un-reposting and deleting your own comment always
+   work, and old conversations/comments stay readable. No admin bypass:
+   the switch is the switch (maintenance is the admin's own door).
+   Returns the config, so callers that also need a limit read it once
+   (getConfig is 5s-cached in admin.js either way). */
+async function featureOn(key,message){ const cfg=await getConfig();
+ if(!cfg[key]) fail(403,message); return cfg; }
 /* Insights inputs (006). The page a view/watch session started on is a small
    closed vocabulary -- anything else (missing, a typo, a future page the
    server does not know yet) is stored as 'unknown', never rejected, so
@@ -68,14 +77,14 @@ r.get('/health',wrap(async(req,res)=>{ await query('SELECT 1'); res.json({ok:tru
 
 /* ---------- Auth (Chaosgram's own accounts) ---------- */
 r.post('/auth/register',authLimiter,wrap(async(req,res)=>{
- if(!(await getConfig()).registration_open) fail(403,'Registration is closed');
+ const cfg=await getConfig(); if(!cfg.registration_open) fail(403,'Registration is closed');
  const username=str(req.body.username,30).toLowerCase(),email=str(req.body.email,254).toLowerCase(),password=String(req.body.password||'');
  if(!/^[a-z0-9._]{3,30}$/.test(username)) fail(400,'Username: 3-30 letters, numbers, dot or underscore');
  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(400,'Valid email required');
  if(password.length<8) fail(400,'Password must be at least 8 characters');
  const exists=await query('SELECT 1 FROM users WHERE username=$1 OR email=$2',[username,email]);
  if(exists.rows.length) fail(409,'Username or email already in use');
- const u={id:id(),username,email,display_name:str(req.body.display_name||username,60),bio:str(req.body.bio,300),avatar_url:null,
+ const u={id:id(),username,email,display_name:str(req.body.display_name||username,60),bio:str(req.body.bio,cfg.bio_limit),avatar_url:null,
   birth_year:null,gender:null,country:null,...demoFields(req.body)}; // demographics optional at signup too
  await query('INSERT INTO users(id,username,email,password_hash,display_name,bio,birth_year,gender,country) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
   [u.id,username,email,await bcrypt.hash(password,12),u.display_name,u.bio,u.birth_year,u.gender,u.country]);
@@ -117,9 +126,10 @@ r.patch('/users/me/profile',auth,upload.single('avatar'),wrap(async(req,res)=>{
  let avatar; if(req.file){ if(!req.file.mimetype.startsWith('image/'))fail(400,'Avatar must be an image'); avatar=(await saveMedia(req.file,'chaosgram/avatars')).url; }
  const cur=(await query('SELECT * FROM users WHERE id=$1',[req.user.id])).rows[0];
  const demo=demoFields(req.body); // absent = untouched, ''/null = cleared
+ const bioLimit=(await getConfig()).bio_limit; // only a NEW bio is cut to it; an untouched one stays
  await query('UPDATE users SET display_name=$1,bio=$2,avatar_url=$3,birth_year=$4,gender=$5,country=$6,city=$7,language=$8,updated_at=now() WHERE id=$9',
   [req.body.display_name!==undefined?str(req.body.display_name,60):cur.display_name,
-   req.body.bio!==undefined?str(req.body.bio,300):cur.bio, avatar||cur.avatar_url,
+   req.body.bio!==undefined?str(req.body.bio,bioLimit):cur.bio, avatar||cur.avatar_url,
    demo.birth_year!==undefined?demo.birth_year:cur.birth_year,
    demo.gender!==undefined?demo.gender:cur.gender,
    demo.country!==undefined?demo.country:cur.country,
@@ -164,9 +174,13 @@ for(const [name,cond] of [['followers','f.following_id=$1 AND u.id=f.follower_id
 
 /* ---------- Posts & reels ---------- */
 async function createMedia(req,res,kind){
+ // Switches first, before the file check and well before saveMedia, so a
+ // blocked upload never lands in storage. feature_reels covers a reel
+ // sent to POST /posts with kind=reel too, not just POST /reels.
+ const cfg=await featureOn('feature_create_posts','Creating posts is turned off');
+ if(kind==='reel'&&!cfg.feature_reels) fail(403,'Reels are turned off');
  if(!req.file) fail(400,'Media file is required (form field: media)');
  const type=req.file.mimetype.startsWith('video/')?'video':'image';
- const cfg=await getConfig(); // admin caption_limit, applied below
  const saved=await saveMedia(req.file,kind==='reel'?'chaosgram/reels':'chaosgram/posts'); const pid=id();
  await query(`INSERT INTO posts(id,user_id,kind,media_url,media_type,caption,audio_label,storage_key,media_width,media_height) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
   [pid,req.user.id,kind,saved.url,type,str(req.body.caption,cfg.caption_limit),str(req.body.audio_label,120),saved.key,...mediaDims(saved,req.body)]);
@@ -187,7 +201,11 @@ r.get('/feed',auth,wrap(async(req,res)=>{ const {limit,offset}=page(req);
 r.get('/reels',optionalAuth,wrap(async(req,res)=>{ const {limit,offset}=page(req);
  const {rows}=await query(postSelect(`WHERE p.kind='reel' AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`),[meId(req),limit,offset]);
  res.json({reels:rows.map(shapePost)}); }));
-r.get('/explore',optionalAuth,wrap(async(req,res)=>{ const {limit,offset}=page(req);
+r.get('/explore',optionalAuth,wrap(async(req,res)=>{
+ // Admin explore_limit is both the default size and the ceiling: a phone
+ // asking for less gets less, asking for more (or nothing) gets the limit.
+ const cap=(await getConfig()).explore_limit, {offset}=page(req), asked=+req.query.limit;
+ const limit=Number.isFinite(asked)&&asked>0?Math.min(Math.floor(asked),cap):cap;
  const {rows}=await query(postSelect('WHERE NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2 OFFSET $3'),[meId(req),limit,offset]);
  res.json({items:rows.map(shapePost)}); }));
 r.get('/search',optionalAuth,wrap(async(req,res)=>{ const q='%'+str(req.query.q,60).toLowerCase()+'%';
@@ -216,7 +234,8 @@ r.delete('/posts/:id',auth,wrap(async(req,res)=>{ const x=await query('DELETE FR
  if(!x.rows.length)fail(404,'Post not found or not yours'); res.json({ok:true}); }));
 
 /* Likes / saves / comments */
-r.post('/posts/:id/like',auth,wrap(async(req,res)=>{ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
+r.post('/posts/:id/like',auth,wrap(async(req,res)=>{ await featureOn('feature_likes','Likes are turned off');
+ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
  // Optional body.video_progress (0..1): where in the video the like happened,
  // for insights. Clamped, NULL when the client does not know (photo, grid),
  // and written on insert only -- a repeat like keeps the first position.
@@ -226,7 +245,8 @@ r.post('/posts/:id/like',auth,wrap(async(req,res)=>{ const p=await getPost(req.p
  res.json({ok:true,liked_by_me:true,likes_count:(await getPost(p.id,req.user.id)).likes_count}); }));
 r.delete('/posts/:id/like',auth,wrap(async(req,res)=>{ await query('DELETE FROM likes WHERE user_id=$1 AND post_id=$2',[req.user.id,req.params.id]);
  const p=await getPost(req.params.id,req.user.id); res.json({ok:true,liked_by_me:false,likes_count:p?p.likes_count:0}); }));
-r.post('/posts/:id/save',auth,wrap(async(req,res)=>{ if(!await getPost(req.params.id))fail(404,'Post not found');
+r.post('/posts/:id/save',auth,wrap(async(req,res)=>{ await featureOn('feature_saves','Saves are turned off');
+ if(!await getPost(req.params.id))fail(404,'Post not found');
  await query('INSERT INTO saves(user_id,post_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[req.user.id,req.params.id]); res.json({ok:true,saved_by_me:true}); }));
 r.delete('/posts/:id/save',auth,wrap(async(req,res)=>{ await query('DELETE FROM saves WHERE user_id=$1 AND post_id=$2',[req.user.id,req.params.id]); res.json({ok:true,saved_by_me:false}); }));
 /* Professional dashboard: REAL totals for the signed-in user's own posts.
@@ -250,6 +270,7 @@ r.delete('/posts/:id/save',auth,wrap(async(req,res)=>{ await query('DELETE FROM 
 r.get('/me/dashboard',auth,wrap(async(req,res)=>{
  const days=[7,30,90].includes(+req.query.days)?+req.query.days:30;
  const tz=Math.max(-840,Math.min(840,Math.round(+req.query.tz)||0)); // client getTimezoneOffset()
+ const minPeople=(await getConfig()).insights_min_people; // audience privacy floor, never under 3
  const {rows}=await query(`
  SELECT (SELECT count(*) FROM post_views v JOIN posts p ON p.id=v.post_id
           WHERE p.user_id=$1 AND v.viewed_at>=now()-interval '30 days')::int views_30d,
@@ -372,7 +393,7 @@ r.get('/me/dashboard',auth,wrap(async(req,res)=>{
     left in it (their row is gone, the unfollow event remembers); unfollows
     are events only (tracking from 008, earlier losses are honestly unknown).
     Demographics are the CURRENT followers' optional fields, each dimension
-    withheld under 3 people, aggregates only. Active times are follower view
+    withheld under insights_min_people (at least 3), aggregates only. Active times are follower view
     events in the period, shifted to the phone's timezone. */
  const fe=(await query(`
   SELECT
@@ -398,18 +419,18 @@ r.get('/me/dashboard',auth,wrap(async(req,res)=>{
   audDaily[i].net=audDaily[i].follows-audDaily[i].unfollows; running-=audDaily[i].net; }
  const demoRows=(await query(`SELECT u.birth_year,u.gender,u.country,u.city,u.language
   FROM follows f JOIN users u ON u.id=f.follower_id WHERE f.following_id=$1`,[req.user.id])).rows;
- function topOf(key){ const rows=demoRows.filter(x=>x[key]); if(rows.length<3) return {sample:rows.length,items:[]};
+ function topOf(key){ const rows=demoRows.filter(x=>x[key]); if(rows.length<minPeople) return {sample:rows.length,items:[]};
   const c={}; rows.forEach(x=>{ const k=String(x[key]).trim(); c[k]=(c[k]||0)+1; });
   return {sample:rows.length,items:Object.keys(c).map(k=>({name:k,count:c[k],
    percent:c[k]/rows.length*100})).sort((a,b)=>b.count-a.count).slice(0,5)}; }
  const gRows=demoRows.filter(x=>x.gender==='woman'||x.gender==='man');
- const gender=gRows.length<3?{sample:gRows.length,women:0,men:0}
+ const gender=gRows.length<minPeople?{sample:gRows.length,women:0,men:0}
   :{sample:gRows.length,
     women:gRows.filter(x=>x.gender==='woman').length/gRows.length*100,
     men:gRows.filter(x=>x.gender==='man').length/gRows.length*100};
  const buckets=[[13,17],[18,24],[25,34],[35,44],[45,54],[55,64],[65,999]];
  const aRows=gRows.filter(x=>x.birth_year);
- const age={sample:aRows.length,items:aRows.length<3?[]:buckets.map(b=>{
+ const age={sample:aRows.length,items:aRows.length<minPeople?[]:buckets.map(b=>{
    const inB=aRows.filter(x=>{ const a=new Date().getFullYear()-x.birth_year; return a>=b[0]&&a<=b[1]; });
    return {label:b[1]>200?'65+':b[0]+'-'+b[1],
     women:inB.filter(x=>x.gender==='woman').length/aRows.length*100,
@@ -433,13 +454,15 @@ r.get('/me/saved',auth,wrap(async(req,res)=>{ const {rows}=await query(postSelec
    notify() already skips self-notifications. Like likes, POST is idempotent
    (a repeat neither double-counts nor re-notifies) and DELETE is tolerant of
    a post that is already gone. Shares are a plain counter: every call counts. */
-r.post('/posts/:id/repost',auth,wrap(async(req,res)=>{ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
+r.post('/posts/:id/repost',auth,wrap(async(req,res)=>{ await featureOn('feature_reposts','Reposts are turned off');
+ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
  const x=await query('INSERT INTO reposts(user_id,post_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING 1',[req.user.id,p.id]);
  if(x.rows.length)await notify(p.user_id,req.user.id,'repost',p.id);
  res.json({ok:true,reposted_by_me:true,reposts_count:(await getPost(p.id,req.user.id)).reposts_count}); }));
 r.delete('/posts/:id/repost',auth,wrap(async(req,res)=>{ await query('DELETE FROM reposts WHERE user_id=$1 AND post_id=$2',[req.user.id,req.params.id]);
  const p=await getPost(req.params.id,req.user.id); res.json({ok:true,reposted_by_me:false,reposts_count:p?p.reposts_count:0}); }));
 r.post('/posts/:id/share',auth,wrap(async(req,res)=>{
+ await featureOn('feature_shares','Shares are turned off');
  const x=await query('UPDATE posts SET shares_count=shares_count+1 WHERE id=$1 RETURNING shares_count',[req.params.id]); // atomic increment
  if(!x.rows.length)fail(404,'Post not found');
  await query('INSERT INTO post_share_events(id,post_id,user_id) VALUES($1,$2,$3)',[id(),req.params.id,req.user.id]);
@@ -500,7 +523,8 @@ r.post('/posts/:id/watch',auth,wrap(async(req,res)=>{
 /* Audience aggregates over a post's distinct viewers (post_views), from the
    optional demographics those viewers declared themselves. Aggregates ONLY --
    no individual ever leaves this function -- and a dimension is withheld
-   entirely (empty array, just its sample size) until at least 3 viewers
+   entirely (empty array, just its sample size) until insights_min_people
+   viewers (admin-set, never under 3 -- see admin.js)
    supplied it, so a post seen by two friends cannot be read backwards into
    "who are they". 'prefer_not' and missing values count toward no gender
    sample; under-13 birth years count toward no age sample. Age is by year
@@ -508,6 +532,7 @@ r.post('/posts/:id/watch',auth,wrap(async(req,res)=>{
    Country is free text, so it is grouped case-insensitively and the top 5
    are returned. */
 async function audienceFor(postId){
+ const minPeople=(await getConfig()).insights_min_people;
  const rows=(await query(`SELECT u.birth_year,u.gender,u.country FROM post_views v
    JOIN users u ON u.id=v.user_id WHERE v.post_id=$1`,[postId])).rows;
  const year=new Date().getFullYear();
@@ -523,10 +548,10 @@ async function audienceFor(postId){
    const e=countries.get(k)||{label:u.country,count:0}; e.count++; countries.set(k,e); }
   if(Object.hasOwn(genders,u.gender)){ genders[u.gender]++; gender_sample++; } }
  return {sample:rows.length,
-  age:age_sample>=3?buckets.map(([label],i)=>({label,count:ageCounts[i]})):[], age_sample,
-  country:country_sample>=3?[...countries.values()]
+  age:age_sample>=minPeople?buckets.map(([label],i)=>({label,count:ageCounts[i]})):[], age_sample,
+  country:country_sample>=minPeople?[...countries.values()]
    .sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label)).slice(0,5):[], country_sample,
-  gender:gender_sample>=3?[{label:'Women',count:genders.woman},{label:'Men',count:genders.man},
+  gender:gender_sample>=minPeople?[{label:'Women',count:genders.woman},{label:'Men',count:genders.man},
    {label:'Other',count:genders.other}]:[], gender_sample}; }
 /* Insights for ONE of the signed-in user's own posts/reels. Someone else's
    post and a post that does not exist are the same 404, so this leaks
@@ -585,8 +610,10 @@ r.get('/posts/:id/insights',auth,wrap(async(req,res)=>{ const p=await getPost(re
 r.get('/posts/:id/comments',optionalAuth,wrap(async(req,res)=>{ const {rows}=await query(
  `SELECT c.*,u.username,u.display_name,u.avatar_url,u.is_verified FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=$1 ORDER BY c.created_at`,[req.params.id]);
  res.json({comments:rows}); }));
-r.post('/posts/:id/comments',auth,wrap(async(req,res)=>{ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
- const body=str(req.body.body||req.body.text,2200); if(!body)fail(400,'Comment is empty'); const cid=id();
+r.post('/posts/:id/comments',auth,wrap(async(req,res)=>{
+ const cfg=await featureOn('feature_comments','Comments are turned off');
+ const p=await getPost(req.params.id); if(!p)fail(404,'Post not found');
+ const body=str(req.body.body||req.body.text,cfg.comment_limit); if(!body)fail(400,'Comment is empty'); const cid=id();
  await query('INSERT INTO comments(id,user_id,post_id,body) VALUES($1,$2,$3,$4)',[cid,req.user.id,p.id,body]);
  await notify(p.user_id,req.user.id,'comment',p.id,cid);
  const {rows}=await query(`SELECT c.*,u.username,u.avatar_url,u.is_verified FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=$1`,[cid]);
@@ -595,9 +622,11 @@ r.delete('/comments/:id',auth,wrap(async(req,res)=>{ const x=await query('DELETE
  if(!x.rows.length)fail(404,'Comment not found or not yours'); res.json({ok:true}); }));
 
 /* Stories */
-r.post('/stories',auth,upload.single('media'),wrap(async(req,res)=>{ if(!req.file)fail(400,'Media file required');
+r.post('/stories',auth,upload.single('media'),wrap(async(req,res)=>{
+ const cfg=await featureOn('feature_stories','Stories are turned off'); // before storage, like posts
+ if(!req.file)fail(400,'Media file required');
  const s=await saveMedia(req.file,'chaosgram/stories'),sid=id();
- const hours=(await getConfig()).story_hours; // admin-set lifetime, default 24
+ const hours=cfg.story_hours; // admin-set lifetime, default 24
  await query(`INSERT INTO stories(id,user_id,media_url,media_type,storage_key,media_width,media_height,expires_at)
   VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(hours=>$8))`,
   [sid,req.user.id,s.url,req.file.mimetype.startsWith('video/')?'video':'image',s.key,...mediaDims(s,req.body),hours]);
@@ -629,7 +658,8 @@ r.get('/conversations',auth,wrap(async(req,res)=>{ const {rows}=await query(
   FROM conversations c JOIN conversation_members me ON me.conversation_id=c.id AND me.user_id=$1
   JOIN conversation_members om ON om.conversation_id=c.id AND om.user_id<>$1 JOIN users u ON u.id=om.user_id
   ORDER BY c.updated_at DESC`,[req.user.id]); res.json({conversations:rows}); }));
-r.post('/conversations',auth,wrap(async(req,res)=>{ const t=await userByUsername(req.body.username||''); if(!t)fail(404,'User not found');
+r.post('/conversations',auth,wrap(async(req,res)=>{ await featureOn('feature_messages','Messages are turned off');
+ const t=await userByUsername(req.body.username||''); if(!t)fail(404,'User not found');
  if(t.id===req.user.id)fail(400,'Cannot message yourself');
  const pair=[req.user.id,t.id].sort().join(':'); let c=(await query('SELECT * FROM conversations WHERE pair_key=$1',[pair])).rows[0];
  if(!c){ const cid=id(); await query('INSERT INTO conversations(id,pair_key) VALUES($1,$2)',[cid,pair]);
@@ -644,8 +674,9 @@ r.get('/conversations/:id/messages',auth,wrap(async(req,res)=>{ await member(req
   :await query('SELECT * FROM (SELECT * FROM messages WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT $2) m ORDER BY created_at',[req.params.id,limit]);
  await query('UPDATE conversation_members SET last_read_at=now() WHERE conversation_id=$1 AND user_id=$2',[req.params.id,req.user.id]);
  res.json({messages:rows}); }));
-r.post('/conversations/:id/messages',auth,wrap(async(req,res)=>{ await member(req);
- const body=str(req.body.body||req.body.text,4000); if(!body)fail(400,'Message is empty'); const mid=id();
+r.post('/conversations/:id/messages',auth,wrap(async(req,res)=>{
+ const cfg=await featureOn('feature_messages','Messages are turned off'); await member(req);
+ const body=str(req.body.body||req.body.text,cfg.message_limit); if(!body)fail(400,'Message is empty'); const mid=id();
  await query('INSERT INTO messages(id,conversation_id,sender_id,body) VALUES($1,$2,$3,$4)',[mid,req.params.id,req.user.id,body]);
  await query('UPDATE conversations SET updated_at=now() WHERE id=$1',[req.params.id]);
  res.status(201).json({message:(await query('SELECT * FROM messages WHERE id=$1',[mid])).rows[0]}); }));

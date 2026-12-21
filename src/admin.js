@@ -9,9 +9,14 @@ const str=(v,max)=>String(v??'').trim().slice(0,max);
    stored as text; booleans are 'true'/'false' and numbers plain digits,
    both parsed on the way out, so GET /api/config always returns the
    full object with real types even when nothing was ever saved.
-   Server-enforced: registration_open, feed_mode, caption_limit and
-   story_hours (src/api.js). The rest (feature switches, texts, colour,
-   upload_max_mb, maintenance) the app reads and respects -- note the
+   Server-enforced (src/api.js): registration_open, feed_mode,
+   caption_limit, story_hours, the create/action switches
+   (feature_create_posts, feature_reels, feature_stories,
+   feature_messages, feature_comments, feature_likes, feature_reposts,
+   feature_shares, feature_saves), comment/message/bio limits,
+   explore_limit and insights_min_people. The rest (per-page show/hide
+   switches, texts, colour, upload_max_mb, maintenance) the app reads
+   and respects -- note the
    hard upload ceiling stays the MAX_UPLOAD_MB env (100) in multer, so
    upload_max_mb above that cannot actually be reached. */
 const CONFIG_DEFAULTS={app_name:'Chaosgram',icon_url:'',splash_url:'',symbol_url:'',
@@ -21,27 +26,62 @@ const CONFIG_DEFAULTS={app_name:'Chaosgram',icon_url:'',splash_url:'',symbol_url
  search_placeholder:'Search with AI',inbox_search_placeholder:'Search or ask AI',
  accent_color:'#0095f6',caption_limit:2200,upload_max_mb:50,story_hours:24,
  feed_mode:'followed',announcement_banner:'',maintenance_message:'',support_email:'',
- terms_text:'',privacy_text:'',default_avatar_url:''};
+ terms_text:'',privacy_text:'',default_avatar_url:'',
+ // Per-page controls. Show/hide switches and texts are the app's to
+ // respect; the action switches and limits below them are also
+ // enforced in src/api.js, so a stale phone cannot bypass them.
+ feature_search:true,feature_comments:true,feature_likes:true,feature_reposts:true,
+ feature_shares:true,feature_saves:true,feature_notifications:true,
+ feature_create_posts:true,feature_notes:true,show_verified_ticks:true,
+ home_show_stories:true,home_show_follow_pill:true,home_show_counts:true,
+ reels_show_counts:true,reels_show_progress:true,reels_autoplay:true,
+ inbox_show_notes:true,inbox_show_unread_dot:true,
+ search_show_views:true,search_include_reels:true,search_include_posts:true,
+ profile_show_stats:true,profile_show_reel_views:true,profile_show_symbol:true,
+ profile_show_add_banners:true,posts_default_sound:true,posts_show_views_row:true,
+ insights_show_engagement:true,insights_show_audience:true,
+ yourdash_show_performance:true,yourdash_show_content:true,yourdash_show_audience:true,
+ notifications_show_badge:true,stories_show_your_story:true,
+ reels_title:'Reels',profile_dashboard_text:'Your dashboard',boost_button_text:'Boost post',
+ notifications_title:'Notifications',comments_title:'Comments',
+ home_empty_text:'',login_subtitle:'',signup_subtitle:'',
+ comment_limit:1000,message_limit:2000,bio_limit:300,insights_min_people:3,explore_limit:60};
 const CONFIG_BOOLS=Object.keys(CONFIG_DEFAULTS).filter(k=>typeof CONFIG_DEFAULTS[k]==='boolean');
-const CONFIG_NUMBERS={caption_limit:[1,10000],upload_max_mb:[1,500],story_hours:[1,720]}; // sane ranges, PUT enforces
+// sane ranges, PUT enforces. insights_min_people can only go UP from 3:
+// that floor is what stops audience aggregates naming individual viewers.
+const CONFIG_NUMBERS={caption_limit:[1,10000],upload_max_mb:[1,500],story_hours:[1,720],
+ comment_limit:[1,5000],message_limit:[1,10000],bio_limit:[1,1000],
+ insights_min_people:[3,100],explore_limit:[6,200]};
 const CONFIG_LENGTHS={app_name:60,search_placeholder:80,inbox_search_placeholder:80,
  accent_color:32,announcement_banner:500,maintenance_message:500,support_email:254,
- terms_text:20000,privacy_text:20000}; // other strings (URLs) 1000
+ terms_text:20000,privacy_text:20000,
+ reels_title:60,profile_dashboard_text:80,boost_button_text:60,
+ notifications_title:60,comments_title:60,home_empty_text:300,
+ login_subtitle:200,signup_subtitle:200}; // other strings (URLs) 1000
+/* 5s cache: enforced actions (every like, comment, message...) read the
+   config, and it changes only when the admin saves. PUT below clears it,
+   so an admin change is live on the very next request on this instance;
+   the TTL only bounds staleness if the table is edited some other way. */
+let cfgCache=null,cfgAt=0;
 async function getConfig(){
+ if(cfgCache&&Date.now()-cfgAt<5000) return {...cfgCache};
  const out={...CONFIG_DEFAULTS};
  const {rows}=await query('SELECT key,value FROM app_config');
  for(const {key,value} of rows){
   if(!(key in CONFIG_DEFAULTS)) continue; // unknown keys never leak out
   if(CONFIG_BOOLS.includes(key)) out[key]=value==='true';
-  else if(key in CONFIG_NUMBERS){ const n=Number(value);
-   out[key]=Number.isFinite(n)&&n>0?n:CONFIG_DEFAULTS[key]; }
+  else if(key in CONFIG_NUMBERS){ const n=Number(value),[lo,hi]=CONFIG_NUMBERS[key];
+   // clamped on the way out too, so even a hand-edited row cannot, say,
+   // drop insights_min_people below its privacy floor of 3
+   out[key]=Number.isFinite(n)&&n>0?Math.min(hi,Math.max(lo,Math.round(n))):CONFIG_DEFAULTS[key]; }
   else out[key]=value??'';
  }
  // A blanked-out name/placeholder/colour reads as its default, never empty UI.
- for(const k of ['app_name','search_placeholder','inbox_search_placeholder','accent_color'])
+ for(const k of ['app_name','search_placeholder','inbox_search_placeholder','accent_color',
+   'reels_title','profile_dashboard_text','boost_button_text','notifications_title','comments_title'])
   if(!out[k]) out[k]=CONFIG_DEFAULTS[k];
  if(!['followed','everyone'].includes(out.feed_mode)) out.feed_mode='followed';
- return out; }
+ cfgCache=out; cfgAt=Date.now(); return {...out}; }
 r.get('/config',wrap(async(req,res)=>{ res.json(await getConfig()); }));
 
 /* ---------- Who is admin ----------
@@ -194,6 +234,7 @@ r.put('/admin/config',auth,requireAdmin,wrap(async(req,res)=>{
  for(const [k,v] of updates)
   await query(`INSERT INTO app_config(key,value) VALUES($1,$2)
    ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`,[k,v]);
+ cfgCache=null; // the save must be live immediately, cache or not
  res.json(await getConfig()); }));
 const uploadImage=multer({storage:multer.memoryStorage(),limits:{fileSize:15*1024*1024,files:1},
  fileFilter:(req,file,cb)=>{ const ok=/^image\/(jpeg|png|webp|gif|heic|heif)$/.test(file.mimetype);
