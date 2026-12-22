@@ -345,6 +345,29 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('birth_year out of range 400',
     (await call('PATCH','/users/me/profile',{token:A,body:{birth_year:1800}})).s===400&&
     (await call('PATCH','/users/me/profile',{token:A,body:{birth_year:Y+5}})).s===400);
+  // Insights editor (012): owner-only custom numbers, kept apart from tracked data
+  ok('custom insights null before any save',(await call('GET',`/posts/${smallId}/insights`,{token:B})).j.insights.custom===null);
+  ok('custom insights needs auth',(await call('PUT',`/posts/${smallId}/insights/custom`,{body:{data:{views:5}}})).s===401);
+  ok('custom insights of someone else 404',(await call('PUT',`/posts/${smallId}/insights/custom`,{token:A,body:{data:{views:5}}})).s===404);
+  ok('custom bad number 400',(await call('PUT',`/posts/${smallId}/insights/custom`,{token:B,body:{data:{views:-1}}})).s===400);
+  ok('custom bad list row 400',(await call('PUT',`/posts/${smallId}/insights/custom`,{token:B,body:{data:{age:[{label:'',value:3}]}}})).s===400);
+  let cs=await call('PUT',`/posts/${smallId}/insights/custom`,{token:B,body:{data:{views:4511,likes:'9',evil:'x',
+    views_all:[0,18,42,60],retention:[100,80,50],age:[{label:'18-24',value:35.2}],labels:{views_x0:'Dec 18','Bad Key':'x'}}}});
+  ok('custom save stores whitelisted, rounded data',cs.s===200&&cs.j.custom.data.views===4511&&cs.j.custom.data.likes===9&&
+    !('evil' in cs.j.custom.data)&&cs.j.custom.data.views_all.length===4&&cs.j.custom.data.age[0].value===35.2&&
+    cs.j.custom.data.labels.views_x0==='Dec 18'&&!('Bad Key' in cs.j.custom.data.labels));
+  let I2=(await call('GET',`/posts/${smallId}/insights`,{token:B})).j.insights;
+  ok('insights carry custom, real numbers untouched',I2.custom.data.views===4511&&I2.views===2);
+  await call('PUT',`/posts/${smallId}/insights/custom`,{token:B,body:{data:{views:5000}}});
+  ok('second save replaces the first',(await call('GET',`/posts/${smallId}/insights/custom`,{token:B})).j.custom.data.views===5000&&
+    (await call('GET',`/posts/${smallId}/insights/custom`,{token:B})).j.custom.data.likes===undefined);
+  let th=await call('POST',`/posts/${smallId}/insights/thumbnail`,{token:B,form:mk('')});
+  ok('custom thumbnail upload',th.s===200&&th.j.custom.thumb_url.startsWith('/uploads/')&&th.j.custom.data.views===5000);
+  await call('PUT',`/posts/${smallId}/insights/custom`,{token:B,body:{data:{views:6000}}});
+  ok('save keeps the custom thumbnail',(await call('GET',`/posts/${smallId}/insights/custom`,{token:B})).j.custom.thumb_url.startsWith('/uploads/'));
+  ok('thumbnail of someone else 404',(await call('POST',`/posts/${smallId}/insights/thumbnail`,{token:A,form:mk('')})).s===404);
+  ok('reset custom',(await call('DELETE',`/posts/${smallId}/insights/custom`,{token:B})).s===200&&
+    (await call('GET',`/posts/${smallId}/insights`,{token:B})).j.insights.custom===null);
   console.log(`\n${n}/${n} tests PASS`);
  } finally { srv.close(); await close(); }
 })().catch(e=>{console.error('TEST FAILURE',e);process.exit(1);});
