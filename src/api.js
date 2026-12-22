@@ -616,7 +616,55 @@ r.get('/posts/:id/insights',auth,wrap(async(req,res)=>{ const p=await getPost(re
   follower_views:+totals.follower_views, non_follower_views:+totals.events-+totals.follower_views,
   retention, skip_rate:sessions?r1(+totals.skips/sessions*100):0,
   like_events, duration_seconds:+totals.duration_seconds,
-  audience:await audienceFor(p.id) }}); }));
+  audience:await audienceFor(p.id), custom:await customFor(p.id) }}); }));
+/* Insights editor (012). The owner's hand-entered numbers, stored apart
+   from the tracked data. Whitelisted shape only: unknown keys are dropped,
+   numbers must be finite 0..1e12 (rounded to 2 places), series are <=200
+   points, lists <=40 rows of {label<=60, value}, labels <=40 chars. */
+const INS_NUMS=['likes','comments','reposts','shares','saves','views','viewers','avg_watch_seconds','follows',
+ 'profile_visits','follower_pct','non_follower_pct','skip_rate','share_rate','like_rate','save_rate',
+ 'repost_rate','comment_rate','duration_seconds'];
+const INS_SERIES=['views_all','views_followers','views_non','retention','like_curve'];
+const INS_LISTS=['sources','age','country','gender'];
+function insNum(v){ const n=typeof v==='number'?v:typeof v==='string'&&v.trim()?Number(v):NaN;
+ if(!Number.isFinite(n)||n<0||n>1e12) return null; return Math.round(n*100)/100; }
+function sanitizeInsights(d){
+ if(!d||typeof d!=='object'||Array.isArray(d)) fail(400,'data must be an object');
+ const out={};
+ for(const k of INS_NUMS) if(d[k]!==undefined&&d[k]!==null&&d[k]!==''){ const n=insNum(d[k]);
+  if(n===null) fail(400,`${k} must be a number from 0 to 1000000000000`); out[k]=n; }
+ for(const k of INS_SERIES) if(d[k]!==undefined){ if(!Array.isArray(d[k])||d[k].length>200) fail(400,`${k} must be a list of up to 200 numbers`);
+  out[k]=d[k].map(v=>{ const n=insNum(v); if(n===null) fail(400,`${k} has a value that is not a number`); return n; }); }
+ for(const k of INS_LISTS) if(d[k]!==undefined){ if(!Array.isArray(d[k])||d[k].length>40) fail(400,`${k} must be a list of up to 40 rows`);
+  out[k]=d[k].map(row=>{ if(!row||typeof row!=='object') fail(400,`${k} rows need a label and a value`);
+   const label=String(row.label??'').trim().slice(0,60), value=insNum(row.value);
+   if(!label) fail(400,`Every ${k} row needs a label`); if(value===null) fail(400,`${k} "${label}" needs a number`);
+   return {label,value}; }); }
+ if(d.labels!==undefined){ if(!d.labels||typeof d.labels!=='object'||Array.isArray(d.labels)) fail(400,'labels must be an object');
+  const L={}; for(const [k,v] of Object.entries(d.labels).slice(0,30)) if(/^[a-z0-9_]{1,30}$/.test(k)) L[k]=String(v??'').trim().slice(0,40);
+  out.labels=L; }
+ return out; }
+async function ownPostOr404(req){ const p=(await query('SELECT id,user_id FROM posts WHERE id=$1',[req.params.id])).rows[0];
+ if(!p||p.user_id!==req.user.id) fail(404,'Post not found'); return p; }
+async function customFor(postId){ const c=(await query('SELECT data,thumb_url,updated_at FROM post_insights_custom WHERE post_id=$1',[postId])).rows[0];
+ return c?{data:c.data||{},thumb_url:c.thumb_url||null,updated_at:c.updated_at instanceof Date?c.updated_at.toISOString():c.updated_at}:null; }
+r.get('/posts/:id/insights/custom',auth,wrap(async(req,res)=>{ const p=await ownPostOr404(req); res.json({custom:await customFor(p.id)}); }));
+r.put('/posts/:id/insights/custom',auth,wrap(async(req,res)=>{ const p=await ownPostOr404(req);
+ const data=sanitizeInsights(req.body?.data);
+ const cur=(await query('SELECT thumb_url FROM post_insights_custom WHERE post_id=$1',[p.id])).rows[0];
+ const thumb=req.body?.thumb_url===null?null:(cur?cur.thumb_url:null);
+ await query(`INSERT INTO post_insights_custom(post_id,user_id,data,thumb_url,updated_at) VALUES($1,$2,$3::jsonb,$4,now())
+  ON CONFLICT(post_id) DO UPDATE SET data=EXCLUDED.data,thumb_url=EXCLUDED.thumb_url,updated_at=now()`,[p.id,req.user.id,JSON.stringify(data),thumb]);
+ await query('INSERT INTO post_insights_custom_history(id,post_id,user_id,data,thumb_url) VALUES($1,$2,$3,$4::jsonb,$5)',[id(),p.id,req.user.id,JSON.stringify(data),thumb]);
+ res.json({custom:await customFor(p.id)}); }));
+r.post('/posts/:id/insights/thumbnail',auth,upload.single('media'),wrap(async(req,res)=>{ const p=await ownPostOr404(req);
+ if(!req.file) fail(400,'Image file required'); if(!req.file.mimetype.startsWith('image/')) fail(400,'Thumbnail must be an image');
+ const s=await saveMedia(req.file,'chaosgram/thumbs');
+ await query(`INSERT INTO post_insights_custom(post_id,user_id,thumb_url,updated_at) VALUES($1,$2,$3,now())
+  ON CONFLICT(post_id) DO UPDATE SET thumb_url=EXCLUDED.thumb_url,updated_at=now()`,[p.id,req.user.id,s.url]);
+ res.json({custom:await customFor(p.id)}); }));
+r.delete('/posts/:id/insights/custom',auth,wrap(async(req,res)=>{ const p=await ownPostOr404(req);
+ await query('DELETE FROM post_insights_custom WHERE post_id=$1',[p.id]); res.json({ok:true,custom:null}); }));
 r.get('/posts/:id/comments',optionalAuth,wrap(async(req,res)=>{
  // Admin comments_newest_first (default false = oldest first, as built).
  // The direction is picked from two fixed strings, never from input.
