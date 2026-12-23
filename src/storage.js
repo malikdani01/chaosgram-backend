@@ -117,3 +117,25 @@ async function cloudinary(file,folder){
   return {url:j.secure_url,key:j.public_id,width:j.width,height:j.height};
 }
 module.exports={saveMedia,imageDimensions};
+
+// Save media that lives at a remote URL (Instagram CDN via Apify) into our
+// own storage, so it keeps working after the CDN link expires. Cloudinary
+// fetches the URL itself (nothing passes through this small server); the
+// local driver downloads it. Returns the same shape as saveMedia.
+async function saveRemote(url,type,folder='chaosgram/imports'){
+  if(!/^https:\/\//i.test(String(url||''))) throw Object.assign(new Error('Bad media URL'),{status:400});
+  const driver=process.env.STORAGE_DRIVER||'local';
+  if(driver==='cloudinary'){
+    const {CLOUDINARY_CLOUD_NAME:cloud,CLOUDINARY_API_KEY:key,CLOUDINARY_API_SECRET:secret}=process.env;
+    if(!cloud||!key||!secret) throw Object.assign(new Error('Cloudinary env vars missing'),{status:500});
+    const ts=Math.floor(Date.now()/1000), sig=crypto.createHash('sha1').update(`folder=${folder}&timestamp=${ts}${secret}`).digest('hex');
+    const form=new FormData(); form.append('file',url); form.append('api_key',key); form.append('timestamp',String(ts)); form.append('folder',folder); form.append('signature',sig);
+    const r=await fetch(`https://api.cloudinary.com/v1_1/${cloud}/${type==='video'?'video':'image'}/upload`,{method:'POST',body:form});
+    const j=await r.json().catch(()=>({})); if(!r.ok) throw Object.assign(new Error(j.error?.message||'Remote upload failed'),{status:502});
+    return {url:j.secure_url,key:j.public_id,width:dims(j.width,j.height)?j.width:null,height:dims(j.width,j.height)?j.height:null};
+  }
+  const r=await fetch(url); if(!r.ok) throw Object.assign(new Error('Media download failed ('+r.status+')'),{status:502});
+  const buf=Buffer.from(await r.arrayBuffer());
+  return saveMedia({buffer:buf,mimetype:type==='video'?'video/mp4':'image/jpeg',originalname:type==='video'?'m.mp4':'m.jpg'},folder);
+}
+module.exports.saveRemote=saveRemote;

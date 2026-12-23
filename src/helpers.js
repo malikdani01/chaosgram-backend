@@ -3,7 +3,7 @@ const id=()=>crypto.randomUUID();
 const fail=(status,msg)=>{throw Object.assign(new Error(msg),{status})};
 const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 function publicUser(u){ if(!u)return null; return {id:u.id,username:u.username,display_name:u.display_name,bio:u.bio,avatar_url:u.avatar_url,is_verified:!!u.is_verified,created_at:u.created_at,
- ...(u.posts_count!==undefined?{posts_count:u.profile_display_posts==null?+u.posts_count:+u.profile_display_posts,followers_count:u.profile_display_followers==null?+u.followers_count:+u.profile_display_followers,following_count:u.profile_display_following==null?+u.following_count:+u.profile_display_following,is_following:!!u.is_following}:{}),profile_display_posts:u.profile_display_posts==null?null:+u.profile_display_posts,profile_display_followers:u.profile_display_followers==null?null:+u.profile_display_followers,profile_display_following:u.profile_display_following==null?null:+u.profile_display_following,profile_display_dashboard_views:u.profile_display_dashboard_views==null?null:+u.profile_display_dashboard_views}; }
+ ...(u.posts_count!==undefined?{posts_count:u.profile_display_posts==null?+u.posts_count:+u.profile_display_posts,followers_count:u.profile_display_followers==null?+u.followers_count:+u.profile_display_followers,following_count:u.profile_display_following==null?+u.following_count:+u.profile_display_following,is_following:!!u.is_following}:{}),profile_display_posts:u.profile_display_posts==null?null:+u.profile_display_posts,profile_display_followers:u.profile_display_followers==null?null:+u.profile_display_followers,profile_display_following:u.profile_display_following==null?null:+u.profile_display_following,profile_display_dashboard_views:u.profile_display_dashboard_views==null?null:+u.profile_display_dashboard_views,profile_display_username:u.profile_display_username||null,ig_clone_active:!!u.ig_clone_active}; }
 function secret(){ const s=process.env.JWT_SECRET; if(!s||s.length<32){ if(process.env.NODE_ENV==='production') throw new Error('JWT_SECRET must be at least 32 chars'); return 'dev-only-chaosgram-secret-change-me-32chars';} return s;}
 async function issueTokens(user){
  const access_token=jwt.sign({sub:user.id,username:user.username},secret(),{expiresIn:process.env.JWT_EXPIRES_IN||'1h'});
@@ -38,7 +38,9 @@ function shapePost(p){ const {storage_key,...r}=p;
  // One counter, two names: posts.view_count (001) is returned as views_count
  // (what the frontend reads) and view_count (older code) -- always identical.
  r.view_count=+(p.view_count||0); r.views_count=r.view_count; r.shares_count=+(p.shares_count||0);
- r.reposts_count=+(p.reposts_count||0); r.reposted_by_me=!!p.reposted_by_me; r.author_verified=!!p.author_verified;
+ r.reposts_count=+(p.reposts_count||0);
+ // Imported (Instagram clone) posts carry their public counts in ext_*; real Chaosgram likes/comments add on top.
+ r.likes_count=+(p.likes_count||0)+(+p.ext_likes||0); r.comments_count=+(p.comments_count||0)+(+p.ext_comments||0); r.ext_likes=+(p.ext_likes||0); r.ext_comments=+(p.ext_comments||0); r.reposted_by_me=!!p.reposted_by_me; r.author_verified=!!p.author_verified;
  // Natural pixel size: numbers, or null when unknown (pre-003 rows, unmeasured
  // uploads) — never 0/undefined, so the frontend can branch on null alone.
  r.media_width=p.media_width==null?null:+p.media_width;

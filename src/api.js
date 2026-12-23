@@ -5,6 +5,7 @@ const {id,fail,wrap,publicUser,issueTokens,auth,optionalAuth,meId,notify,page,po
 const {router:adminRouter,getConfig}=require('./admin');
 const r=express.Router();
 r.use(adminRouter); // GET /config + /admin/* (src/admin.js)
+require('./instagram')(r); // /me/api-keys + /me/instagram/clone (src/instagram.js)
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:(+process.env.MAX_UPLOAD_MB||100)*1024*1024,files:1},
  fileFilter:(req,file,cb)=>{ const ok=/^(image\/(jpeg|png|webp|gif|heic|heif)|video\/(mp4|webm|quicktime))$/.test(file.mimetype); cb(ok?null:Object.assign(new Error('Only JPG/PNG/WebP/GIF images and MP4/WebM/MOV videos are allowed'),{status:400}),ok); }});
 const authLimiter=rateLimit({windowMs:15*60*1000,limit:30,standardHeaders:true,legacyHeaders:false});
@@ -133,6 +134,8 @@ r.patch('/users/me/profile',auth,upload.single('avatar'),wrap(async(req,res)=>{
   if(req.body[key]!==undefined){const raw=String(req.body[key]).trim(); if(raw==='') countValues[key]=null; else {const n=Number(raw); if(!Number.isSafeInteger(n)||n<0||n>1000000000000) fail(400,key+' must be a whole number between 0 and 1000000000000'); countValues[key]=n;}}
   else countValues[key]=cur[key] == null ? null : Number(cur[key]);
  }
+ let shownName=cur.profile_display_username; if(req.body.profile_display_username!==undefined){ const v=str(req.body.profile_display_username,30).replace(/^@/,'').toLowerCase(); if(v&&!/^[a-z0-9._]{1,30}$/.test(v)) fail(400,'Username: sirf a-z, 0-9, . aur _'); shownName=v||null; }
+ await query('UPDATE users SET profile_display_username=$1 WHERE id=$2',[shownName,cur.id]);
  await query(`UPDATE users SET display_name=$1,bio=$2,avatar_url=$3,birth_year=$4,gender=$5,country=$6,city=$7,language=$8,
  profile_display_posts=$9,profile_display_followers=$10,profile_display_following=$11,profile_display_dashboard_views=$12,updated_at=now() WHERE id=$13`,
   [req.body.display_name!==undefined?str(req.body.display_name,60):cur.display_name,
@@ -224,12 +227,13 @@ r.get('/search',optionalAuth,wrap(async(req,res)=>{ const q='%'+str(req.query.q,
  res.json({users:users.map(publicUser),posts:posts.map(shapePost)}); }));
 r.get('/users/:username/posts',optionalAuth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
  const kind=req.query.kind; const {limit,offset}=page(req);
- const {rows}=kind?await query(postSelect('WHERE p.user_id=$2 AND p.kind=$3 AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $4 OFFSET $5'),[meId(req),t.id,kind,limit,offset])
-  :await query(postSelect('WHERE p.user_id=$2 AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $3 OFFSET $4'),[meId(req),t.id,limit,offset]);
+ const cl=t.ig_clone_active?" AND p.source='ig_clone'":''; // active clone: its posts only (own uploads stay in the database)
+ const {rows}=kind?await query(postSelect('WHERE p.user_id=$2 AND p.kind=$3 AND NOT p.is_hidden'+cl+' ORDER BY p.created_at DESC LIMIT $4 OFFSET $5'),[meId(req),t.id,kind,limit,offset])
+  :await query(postSelect('WHERE p.user_id=$2 AND NOT p.is_hidden'+cl+' ORDER BY p.created_at DESC LIMIT $3 OFFSET $4'),[meId(req),t.id,limit,offset]);
  res.json({posts:rows.map(shapePost)}); }));
 r.get('/users/:username/reels',optionalAuth,wrap(async(req,res)=>{ req.query.kind='reel';
  const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
- const {rows}=await query(postSelect(`WHERE p.user_id=$2 AND p.kind='reel' AND NOT p.is_hidden ORDER BY p.created_at DESC`),[meId(req),t.id]);
+ const {rows}=await query(postSelect(`WHERE p.user_id=$2 AND p.kind='reel' AND NOT p.is_hidden${t.ig_clone_active?" AND p.source='ig_clone'":''} ORDER BY p.created_at DESC`),[meId(req),t.id]);
  res.json({reels:rows.map(shapePost)}); }));
 r.get('/users/:username/reposts',optionalAuth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
  const {limit,offset}=page(req);
