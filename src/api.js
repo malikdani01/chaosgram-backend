@@ -134,8 +134,13 @@ r.patch('/users/me/profile',auth,upload.single('avatar'),wrap(async(req,res)=>{
   if(req.body[key]!==undefined){const raw=String(req.body[key]).trim(); if(raw==='') countValues[key]=null; else {const n=Number(raw); if(!Number.isSafeInteger(n)||n<0||n>1000000000000) fail(400,key+' must be a whole number between 0 and 1000000000000'); countValues[key]=n;}}
   else countValues[key]=cur[key] == null ? null : Number(cur[key]);
  }
+ // Dashboard count as typed (5.5K, 500.5T, 5,000): stored as text, never reformatted.
+ let dashText=cur.profile_display_dashboard_text??null;
+ if(req.body.profile_display_dashboard_text!==undefined){ const v=String(req.body.profile_display_dashboard_text).trim();
+  if(v&&!/^(?=.{1,20}$)\d[\d.,]*\s?[A-Za-z]{0,3}$/.test(v)) fail(400,'Dashboard views: number likho, aage letter bhi laga sakte ho (5.5K, 5.8T, 5,000)');
+  dashText=v||null; countValues.profile_display_dashboard_views=null; }
  let shownName=cur.profile_display_username; if(req.body.profile_display_username!==undefined){ const v=str(req.body.profile_display_username,30).replace(/^@/,'').toLowerCase(); if(v&&!/^[a-z0-9._]{1,30}$/.test(v)) fail(400,'Username: sirf a-z, 0-9, . aur _'); shownName=v||null; }
- await query('UPDATE users SET profile_display_username=$1 WHERE id=$2',[shownName,cur.id]);
+ await query('UPDATE users SET profile_display_username=$1,profile_display_dashboard_text=$3 WHERE id=$2',[shownName,cur.id,dashText]);
  await query(`UPDATE users SET display_name=$1,bio=$2,avatar_url=$3,birth_year=$4,gender=$5,country=$6,city=$7,language=$8,
  profile_display_posts=$9,profile_display_followers=$10,profile_display_following=$11,profile_display_dashboard_views=$12,updated_at=now() WHERE id=$13`,
   [req.body.display_name!==undefined?str(req.body.display_name,60):cur.display_name,
