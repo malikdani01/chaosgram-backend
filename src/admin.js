@@ -122,12 +122,13 @@ r.get('/config',wrap(async(req,res)=>{ res.json(await getConfig()); }));
 async function adminRow(userId){
  return (await query('SELECT id,username,is_admin,is_disabled FROM users WHERE id=$1',[userId])).rows[0]; }
 const requireAdmin=wrap(async(req,res,next)=>{
+ if(req.user.kid) fail(403,'Admin only'); // keys never open the panel
  const u=await adminRow(req.user.id);
  if(!u||!u.is_admin||u.is_disabled) fail(403,'Admin only');
  req.admin=u; next(); });
 r.get('/admin/status',auth,wrap(async(req,res)=>{
  const [a,u]=await Promise.all([query('SELECT 1 FROM users WHERE is_admin LIMIT 1'),adminRow(req.user.id)]);
- res.json({has_admin:!!a.rows.length,is_admin:!!(u&&u.is_admin&&!u.is_disabled)}); }));
+ res.json({has_admin:!!a.rows.length,is_admin:!!(u&&u.is_admin&&!u.is_disabled&&!req.user.kid)}); }));
 /* First claim wins. One UPDATE whose WHERE re-checks "no admin exists",
    so there is no read-then-write window in this code; two claims in the
    same instant on different rows could still both land under READ
@@ -135,6 +136,7 @@ r.get('/admin/status',auth,wrap(async(req,res)=>{
    admin exists this endpoint is closed for good: admins cannot remove
    or disable themselves, so the count can never fall back to zero. */
 r.post('/admin/claim',auth,wrap(async(req,res)=>{
+ if(req.user.kid) fail(403,'Admin only');
  const x=await query(`UPDATE users SET is_admin=TRUE,updated_at=now()
   WHERE id=$1 AND NOT is_disabled AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin)
   RETURNING id`,[req.user.id]);
@@ -301,4 +303,4 @@ r.post('/admin/cleanup-demo',auth,requireAdmin,wrap(async(req,res)=>{
  const deleted=await deleteUsers(rows.map(x=>x.id));
  res.json({ok:true,deleted:DEMO_USERNAMES.filter(u=>deleted.includes(u))}); }));
 
-module.exports={router:r,getConfig};
+module.exports={router:r,getConfig,requireAdmin};

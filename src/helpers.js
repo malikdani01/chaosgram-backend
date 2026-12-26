@@ -5,15 +5,26 @@ const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 function publicUser(u){ if(!u)return null; return {id:u.id,username:u.username,display_name:u.display_name,bio:u.bio,avatar_url:u.avatar_url,is_verified:!!u.is_verified,created_at:u.created_at,
  ...(u.posts_count!==undefined?{posts_count:u.profile_display_posts==null?+u.posts_count:+u.profile_display_posts,followers_count:u.profile_display_followers==null?+u.followers_count:+u.profile_display_followers,following_count:u.profile_display_following==null?+u.following_count:+u.profile_display_following,is_following:!!u.is_following}:{}),profile_display_posts:u.profile_display_posts==null?null:+u.profile_display_posts,profile_display_followers:u.profile_display_followers==null?null:+u.profile_display_followers,profile_display_following:u.profile_display_following==null?null:+u.profile_display_following,profile_display_dashboard_views:u.profile_display_dashboard_views==null?null:+u.profile_display_dashboard_views,profile_display_dashboard_text:u.profile_display_dashboard_text||null,profile_display_username:u.profile_display_username||null,ig_clone_active:!!u.ig_clone_active}; }
 function secret(){ const s=process.env.JWT_SECRET; if(!s||s.length<32){ if(process.env.NODE_ENV==='production') throw new Error('JWT_SECRET must be at least 32 chars'); return 'dev-only-chaosgram-secret-change-me-32chars';} return s;}
-async function issueTokens(user){
- const access_token=jwt.sign({sub:user.id,username:user.username},secret(),{expiresIn:process.env.JWT_EXPIRES_IN||'1h'});
+// kid = the access key that opened this session; none = admin password login
+async function issueTokens(user,kid=null){
+ const access_token=jwt.sign({sub:user.id,username:user.username,...(kid?{kid}:{})},secret(),{expiresIn:process.env.JWT_EXPIRES_IN||'1h'});
  const refresh_token=crypto.randomBytes(48).toString('base64url');
  const hash=crypto.createHash('sha256').update(refresh_token).digest('hex');
- await query(`INSERT INTO refresh_tokens(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '30 days')`,[id(),user.id,hash]);
+ await query(`INSERT INTO refresh_tokens(id,user_id,token_hash,expires_at,access_key_id) VALUES($1,$2,$3,now()+interval '30 days',$4)`,[id(),user.id,hash,kid]);
  return {access_token,refresh_token,token_type:'Bearer',expires_in:3600};
 }
-function auth(req,res,next){ try{ const h=req.headers.authorization||''; if(!h.startsWith('Bearer ')) fail(401,'Login required');
- req.user=jwt.verify(h.slice(7),secret()); req.user.id=req.user.sub; next(); }catch(e){ next(e.status?e:Object.assign(new Error('Invalid or expired token'),{status:401})); } }
+/* The private half of a user, added EXPLICITLY and only to responses about
+   the signed-in user themselves. publicUser() whitelists its fields and never
+   includes these, so profiles, search, comments and posts cannot leak them.
+   A key session is never an admin session, even on the admin's own account. */
+const privateSelf=(u,kid)=>({is_admin:!!u.is_admin&&!kid,birth_year:u.birth_year==null?null:+u.birth_year,gender:u.gender||null,country:u.country||null,city:u.city||null,language:u.language||null});
+// Key sessions re-check their key on every request: ban/remove works at once.
+async function auth(req,res,next){ try{ const h=req.headers.authorization||''; if(!h.startsWith('Bearer ')) fail(401,'Login required');
+ req.user=jwt.verify(h.slice(7),secret()); req.user.id=req.user.sub;
+ if(req.user.kid){ let k; try{ k=(await query('SELECT is_banned FROM access_keys WHERE id=$1',[req.user.kid])).rows[0]; }catch(e){ return next(Object.assign(e,{status:500})); }
+  if(!k||k.is_banned) fail(401,'This key no longer works'); }
+ }catch(e){ return next(e.status?e:Object.assign(new Error('Invalid or expired token'),{status:401})); }
+ next(); }
 function optionalAuth(req,res,next){ if(req.headers.authorization) return auth(req,res,next); req.user=null; next(); }
 const meId=req=>req.user?.id||'';
 async function notify(userId,actorId,type,postId=null,commentId=null){ if(userId===actorId)return;
@@ -45,4 +56,4 @@ function shapePost(p){ const {storage_key,...r}=p;
  // uploads) — never 0/undefined, so the frontend can branch on null alone.
  r.media_width=p.media_width==null?null:+p.media_width;
  r.media_height=p.media_height==null?null:+p.media_height; return r; }
-module.exports={id,fail,wrap,publicUser,issueTokens,auth,optionalAuth,meId,notify,page,postSelect,shapePost,secret};
+module.exports={id,fail,wrap,publicUser,privateSelf,issueTokens,auth,optionalAuth,meId,notify,page,postSelect,shapePost,secret};

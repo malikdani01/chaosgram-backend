@@ -1,10 +1,11 @@
 const express=require('express'),bcrypt=require('bcryptjs'),crypto=require('crypto'),multer=require('multer');
 const rateLimit=require('express-rate-limit');
 const {query}=require('./db'), {saveMedia}=require('./storage');
-const {id,fail,wrap,publicUser,issueTokens,auth,optionalAuth,meId,notify,page,postSelect,shapePost}=require('./helpers');
+const {id,fail,wrap,publicUser,privateSelf,issueTokens,auth,optionalAuth,meId,notify,page,postSelect,shapePost}=require('./helpers');
 const {router:adminRouter,getConfig}=require('./admin');
 const r=express.Router();
 r.use(adminRouter); // GET /config + /admin/* (src/admin.js)
+r.use(require('./keys')); // POST /auth/key + /admin/keys (src/keys.js)
 require('./instagram')(r); // /me/api-keys + /me/instagram/clone (src/instagram.js)
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:(+process.env.MAX_UPLOAD_MB||100)*1024*1024,files:1},
  fileFilter:(req,file,cb)=>{ const ok=/^(image\/(jpeg|png|webp|gif|heic|heif)|video\/(mp4|webm|quicktime))$/.test(file.mimetype); cb(ok?null:Object.assign(new Error('Only JPG/PNG/WebP/GIF images and MP4/WebM/MOV videos are allowed'),{status:400}),ok); }});
@@ -46,11 +47,6 @@ function demoFields(body){ const out={};
  if(body?.city!==undefined) out.city=str(body.city,60)||null;
  if(body?.language!==undefined) out.language=str(body.language,20)||null;
  return out; }
-/* The private half of a user, added EXPLICITLY and only to responses about
-   the signed-in user themselves. publicUser() (helpers.js) whitelists its
-   fields and never includes these, so profiles, search, followers, comments
-   and posts cannot leak them. */
-const privateDemo=u=>({is_admin:!!u.is_admin,birth_year:u.birth_year==null?null:+u.birth_year,gender:u.gender||null,country:u.country||null,city:u.city||null,language:u.language||null});
 /* Natural media size to store with an upload, as [width,height] or [null,null].
    Server-measured dimensions (Cloudinary / header parse, see storage.js) always
    win. Only when the server could not measure the file — a local-driver video,
@@ -76,8 +72,14 @@ async function getPost(postId,viewer=''){ const {rows}=await query(postSelect('W
 
 r.get('/health',wrap(async(req,res)=>{ await query('SELECT 1'); res.json({ok:true,service:'chaosgram-api',time:new Date().toISOString()}); }));
 
-/* ---------- Auth (Chaosgram's own accounts) ---------- */
+/* ---------- Auth ----------
+   Users enter with a key (src/keys.js). Password login is the admin's door
+   only; other accounts can use it solely while no admin exists yet, so the
+   owner can sign in and claim. Public signup is closed: ALLOW_REGISTER=1 is
+   for the tests and a brand-new empty install, never for production. */
+const passwordAllowed=async u=>u.is_admin||!(await query('SELECT 1 FROM users WHERE is_admin LIMIT 1')).rows.length;
 r.post('/auth/register',authLimiter,wrap(async(req,res)=>{
+ if(process.env.ALLOW_REGISTER!=='1') fail(403,'Registration is closed. Ask the admin for a key.');
  const cfg=await getConfig(); if(!cfg.registration_open) fail(403,'Registration is closed');
  const username=str(req.body.username,30).toLowerCase(),email=str(req.body.email,254).toLowerCase(),password=String(req.body.password||'');
  if(!/^[a-z0-9._]{3,30}$/.test(username)) fail(400,'Username: 3-30 letters, numbers, dot or underscore');
@@ -89,13 +91,14 @@ r.post('/auth/register',authLimiter,wrap(async(req,res)=>{
   birth_year:null,gender:null,country:null,...demoFields(req.body)}; // demographics optional at signup too
  await query('INSERT INTO users(id,username,email,password_hash,display_name,bio,birth_year,gender,country) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
   [u.id,username,email,await bcrypt.hash(password,12),u.display_name,u.bio,u.birth_year,u.gender,u.country]);
- res.status(201).json({user:{...publicUser(u),...privateDemo(u)},...(await issueTokens(u))}); }));
+ res.status(201).json({user:{...publicUser(u),...privateSelf(u,req.user?.kid)},...(await issueTokens(u))}); }));
 r.post('/auth/login',authLimiter,wrap(async(req,res)=>{
  const login=str(req.body.username||req.body.email||req.body.login,254).toLowerCase();
  const {rows}=await query('SELECT * FROM users WHERE username=$1 OR email=$1',[login]); const u=rows[0];
  if(!u||!(await bcrypt.compare(String(req.body.password||''),u.password_hash))) fail(401,'Wrong username/email or password');
  if(u.is_disabled) fail(403,'Account disabled');
- res.json({user:{...publicUser(u),...privateDemo(u)},...(await issueTokens(u))}); }));
+ if(!(await passwordAllowed(u))) fail(403,'Only the admin logs in here. Use your key.');
+ res.json({user:{...publicUser(u),...privateSelf(u,req.user?.kid)},...(await issueTokens(u))}); }));
 r.post('/auth/refresh',wrap(async(req,res)=>{
  const hash=crypto.createHash('sha256').update(String(req.body.refresh_token||'')).digest('hex');
  const {rows}=await query(`SELECT t.*,u.username FROM refresh_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at>now()`,[hash]);
@@ -103,13 +106,16 @@ r.post('/auth/refresh',wrap(async(req,res)=>{
  await query('UPDATE refresh_tokens SET revoked_at=now() WHERE id=$1',[rows[0].id]); // rotation
  const u=(await query('SELECT * FROM users WHERE id=$1',[rows[0].user_id])).rows[0];
  if(!u||u.is_disabled) fail(403,'Account disabled');
- res.json({user:{...publicUser(u),...privateDemo(u)},...(await issueTokens(u))}); }));
+ const kid=rows[0].access_key_id;
+ if(kid){ const k=(await query('SELECT is_banned FROM access_keys WHERE id=$1',[kid])).rows[0]; if(!k||k.is_banned) fail(403,'This key no longer works'); }
+ else if(!(await passwordAllowed(u))) fail(403,'Use your key to log in');
+ res.json({user:{...publicUser(u),...privateSelf(u,kid)},...(await issueTokens(u,kid))}); }));
 r.post('/auth/logout',auth,wrap(async(req,res)=>{
  if(req.body.refresh_token){const h=crypto.createHash('sha256').update(String(req.body.refresh_token)).digest('hex');
   await query('UPDATE refresh_tokens SET revoked_at=now() WHERE token_hash=$1 AND user_id=$2',[h,req.user.id]);}
  res.json({ok:true}); }));
 r.get('/auth/me',auth,wrap(async(req,res)=>{ const u=await userByUsername(req.user.username,req.user.id); if(!u)fail(404,'User not found');
- res.json({user:{...publicUser(u),email:u.email,...privateDemo(u)}}); }));
+ res.json({user:{...publicUser(u),email:u.email,...privateSelf(u,req.user?.kid)}}); }));
 r.post('/auth/change-password',auth,wrap(async(req,res)=>{
  const u=(await query('SELECT * FROM users WHERE id=$1',[req.user.id])).rows[0];
  if(!(await bcrypt.compare(String(req.body.current_password||''),u.password_hash))) fail(401,'Current password is wrong');
@@ -152,7 +158,7 @@ r.patch('/users/me/profile',auth,upload.single('avatar'),wrap(async(req,res)=>{
    demo.language!==undefined?demo.language:cur.language,
    countValues.profile_display_posts,countValues.profile_display_followers,countValues.profile_display_following,countValues.profile_display_dashboard_views,cur.id]);
  const u=await userByUsername(cur.username,cur.id);
- res.json({user:{...publicUser(u),...privateDemo(u)}}); }));
+ res.json({user:{...publicUser(u),...privateSelf(u,req.user?.kid)}}); }));
 /* A post_id the client attributes an action to, kept only if that post really
    belongs to the user in question -- anything else becomes NULL rather than
    an error, so a stale id never blocks a follow or a profile open. */
