@@ -1,5 +1,5 @@
 // Instagram clone: keys stay secret, clone replaces the previous clone, own posts survive.
-process.env.NODE_ENV='test'; process.env.USE_PGLITE='1'; process.env.JWT_SECRET='test-secret-test-secret-test-secret-1234';
+process.env.NODE_ENV='test'; process.env.USE_PGLITE='1'; process.env.ALLOW_REGISTER='1'; process.env.JWT_SECRET='test-secret-test-secret-test-secret-1234';
 const assert=require('assert'); const {migrate,close}=require('../src/db'); const app=require('../src/app'); const ig=require('../src/instagram');
 let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name);};
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=','base64');

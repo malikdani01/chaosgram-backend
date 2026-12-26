@@ -1,4 +1,4 @@
-process.env.NODE_ENV='test'; process.env.USE_PGLITE='1'; process.env.JWT_SECRET='test-secret-test-secret-test-secret-1234';
+process.env.NODE_ENV='test'; process.env.USE_PGLITE='1'; process.env.ALLOW_REGISTER='1'; process.env.JWT_SECRET='test-secret-test-secret-test-secret-1234';
 const assert=require('assert'); const {migrate,close}=require('../src/db'); const app=require('../src/app');
 let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name);};
 (async()=>{ await migrate(); const srv=app.listen(0); const base=`http://127.0.0.1:${srv.address().port}/api`;

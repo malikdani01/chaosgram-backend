@@ -1,4 +1,4 @@
-process.env.NODE_ENV='test'; process.env.USE_PGLITE='1'; process.env.JWT_SECRET='test-secret-test-secret-test-secret-1234';
+process.env.NODE_ENV='test'; process.env.USE_PGLITE='1'; process.env.ALLOW_REGISTER='1'; process.env.JWT_SECRET='test-secret-test-secret-test-secret-1234';
 const assert=require('assert'); const {migrate,close}=require('../src/db'); const app=require('../src/app');
 let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name);};
 (async()=>{ await migrate(); const srv=app.listen(0); const base=`http://127.0.0.1:${srv.address().port}/api`;
@@ -76,7 +76,7 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   await call('PUT','/admin/config',{token:A,body:{maintenance:false,registration_open:false}});
   ok('registration closed 403',(await reg('late.user')).s===403);
   await call('PUT','/admin/config',{token:A,body:{registration_open:true}});
-  ok('registration reopened',(await reg('late.user')).s===201);
+  const late=await reg('late.user'); ok('registration reopened',late.s===201);
 
   let ann=await call('POST','/admin/announce',{token:A,body:{text:'New update is live!'}});
   ok('announce to all 4',ann.j.ok===true&&ann.j.count===4);
@@ -241,7 +241,7 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('explore_limit restored',(await call('GET','/explore')).j.items.length===exploreAll);
 
   // insights_min_people: 3 real viewers with a country on the admin's own post
-  const L=(await call('POST','/auth/login',{body:{username:'late.user',password:'password123'}})).j.access_token;
+  const L=late.j.access_token;
   for(const t of [B,C,L]){
    await call('PATCH','/users/me/profile',{token:t,body:{country:'Pakistan'}});
    await call('POST',`/posts/${own.j.post.id}/view`,{token:t,body:{source:'home'}}); }
@@ -269,7 +269,8 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('disabled login 403',dis.s===403&&/disabled/i.test(dis.j.error));
   ok('disabled refresh blocked',(await call('POST','/auth/refresh',{body:{refresh_token:cRefresh}})).s>=401);
   await call('PATCH',`/admin/users/${cid}`,{token:A,body:{is_disabled:false}});
-  ok('re-enabled login',(await call('POST','/auth/login',{body:{username:'real.user',password:'password123'}})).s===200);
+  let again=await call('POST','/auth/login',{body:{username:'real.user',password:'password123'}});
+  ok('re-enabled, but password login is admin only',again.s===403&&/key/i.test(again.j.error));
 
   // cleanup: confirm required, exact names only, real users + content survive
   ok('cleanup needs DELETE',(await call('POST','/admin/cleanup-demo',{token:A,body:{confirm:'yes'}})).s===400);
