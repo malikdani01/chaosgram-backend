@@ -3,8 +3,8 @@
 //    encrypted; GET /me/api-keys only says added + last 4 chars.
 //  - POST /me/instagram/clone {username?, url?} starts a background job and
 //    answers at once; GET /me/instagram/clone is the job state the popup polls.
-//  - A finished clone REPLACES the previous clone: old imported posts are
-//    deleted, the new ones inserted, the profile fields set, all in one go.
+//  - A finished clone REPLACES the previous clone: imported posts that are not
+//    in the new fetch are deleted, the rest updated or added, profile fields set.
 //    The account's own uploads and login username are never touched.
 // Only PUBLIC data exists in a scrape; private professional-dashboard
 // insights (reach, audience, watch time) are not available this way.
@@ -103,13 +103,19 @@ async function doClone(userId,handle,token){
  const profile={username:prof.username,full_name:prof.fullName||'',biography:prof.biography||'',followers:int(prof.followersCount),
   following:int(prof.followsCount),posts:int(prof.postsCount),verified:!!prof.verified,is_business:!!prof.isBusinessAccount,
   category:prof.businessCategoryName||null,external_url:prof.externalUrl||null,avatar_url:avatar,url};
- // Replace: previous clone's posts out, new ones in, profile fields set.
- await query(`DELETE FROM posts WHERE user_id=$1 AND source='ig_clone'`,[userId]);
+ // Replace: posts that are not in the new fetch go; a post fetched again keeps
+ // its row, so the numbers corrected in its insights editor survive a refresh.
+ const old=new Map((await query(`SELECT id,source_id FROM posts WHERE user_id=$1 AND source='ig_clone'`,[userId])).rows.map(x=>[x.source_id,x.id]));
+ const still=new Set(items.map(x=>x.code));
+ for(const [code,pid] of old) if(!still.has(code)) await query('DELETE FROM posts WHERE id=$1 AND user_id=$2',[pid,userId]);
  for(const s of saved){
+  const v=[old.get(s.code)||id(),userId,s.kind,s.media.url,s.video?'video':'image',s.thumb,s.caption,s.audio.slice(0,120),s.media.key,s.media.width||s.width,s.media.height||s.height,s.views,
+    s.code,s.url,s.likes,s.comments,JSON.stringify(s.meta),s.at];
   await query(`INSERT INTO posts(id,user_id,kind,media_url,media_type,thumbnail_url,caption,audio_label,storage_key,media_width,media_height,view_count,
-   source,source_id,source_url,ext_likes,ext_comments,ext_meta,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'ig_clone',$13,$14,$15,$16,$17,COALESCE($18::timestamptz,now()))`,
-   [id(),userId,s.kind,s.media.url,s.video?'video':'image',s.thumb,s.caption,s.audio.slice(0,120),s.media.key,s.media.width||s.width,s.media.height||s.height,s.views,
-    s.code,s.url,s.likes,s.comments,JSON.stringify(s.meta),s.at]); }
+   source,source_id,source_url,ext_likes,ext_comments,ext_meta,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'ig_clone',$13,$14,$15,$16,$17,COALESCE($18::timestamptz,now()))
+   ON CONFLICT(id) DO UPDATE SET kind=EXCLUDED.kind,media_url=EXCLUDED.media_url,media_type=EXCLUDED.media_type,thumbnail_url=EXCLUDED.thumbnail_url,
+   caption=EXCLUDED.caption,audio_label=EXCLUDED.audio_label,storage_key=EXCLUDED.storage_key,media_width=EXCLUDED.media_width,media_height=EXCLUDED.media_height,
+   view_count=EXCLUDED.view_count,source_url=EXCLUDED.source_url,ext_likes=EXCLUDED.ext_likes,ext_comments=EXCLUDED.ext_comments,ext_meta=EXCLUDED.ext_meta,created_at=EXCLUDED.created_at`,v); }
  await query(`UPDATE users SET display_name=$2,bio=$3,avatar_url=COALESCE($4,avatar_url),profile_display_username=$5,
   profile_display_posts=$6,profile_display_followers=$7,profile_display_following=$8,ig_clone_active=TRUE,updated_at=now() WHERE id=$1`,
   [userId,profile.full_name.slice(0,60)||profile.username,profile.biography.slice(0,1000),avatar,profile.username,profile.posts,profile.followers,profile.following]);

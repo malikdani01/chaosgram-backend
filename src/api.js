@@ -6,6 +6,7 @@ const {router:adminRouter,getConfig}=require('./admin');
 const r=express.Router();
 r.use(adminRouter); // GET /config + /admin/* (src/admin.js)
 r.use(require('./keys')); // POST /auth/key + /admin/keys (src/keys.js)
+const {routes:dashboardRoutes,dashboardCustom}=require('./dashboard'); dashboardRoutes(r); // /me/dashboard/custom
 require('./instagram')(r); // /me/api-keys + /me/instagram/clone (src/instagram.js)
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:(+process.env.MAX_UPLOAD_MB||100)*1024*1024,files:1},
  fileFilter:(req,file,cb)=>{ const ok=/^(image\/(jpeg|png|webp|gif|heic|heif)|video\/(mp4|webm|quicktime))$/.test(file.mimetype); cb(ok?null:Object.assign(new Error('Only JPG/PNG/WebP/GIF images and MP4/WebM/MOV videos are allowed'),{status:400}),ok); }});
@@ -398,22 +399,31 @@ r.get('/me/dashboard',auth,wrap(async(req,res)=>{
   WHERE profile_user_id=$1 AND created_at>=CURRENT_DATE-($2::int-1)`,[req.user.id,days])).rows[0];
  period.metrics=m; period.views_by_type=byType; period.interactions=interactions;
  period.profile_activity={profile_visits:+(visits&&visits.n)||0,bio_link_taps:0,business_address_taps:0};
+ /* Content page: every visible post of the profile (the active clone's posts
+    while one is active, same rule as the profile grid), not only this
+    period's -- the page filters by date itself. Counts include the fetched
+    public ones (ext_*), and a number the owner corrected in that video's
+    insights editor wins, so ranking follows the corrected figure. */
+ const cloneOn=(await query('SELECT ig_clone_active FROM users WHERE id=$1',[req.user.id])).rows[0]?.ig_clone_active;
  d.content=(await query(`
-  SELECT p.id,p.kind,p.media_url,p.media_type,p.caption,p.created_at,
-   p.view_count::bigint views,
+  SELECT p.id,p.kind,p.media_url,p.media_type,p.thumbnail_url,p.caption,p.created_at,
+   p.view_count::bigint views,c.data custom,c.thumb_url custom_thumb,
    (SELECT count(DISTINCT user_id) FROM post_views WHERE post_id=p.id)::int viewers,
    (SELECT count(*) FROM follows WHERE source_post_id=p.id)::int follows,
-   (SELECT count(*) FROM likes WHERE post_id=p.id)::int likes,
-   (SELECT count(*) FROM comments WHERE post_id=p.id)::int comments,
+   (SELECT count(*) FROM likes WHERE post_id=p.id)+p.ext_likes likes,
+   (SELECT count(*) FROM comments WHERE post_id=p.id)+p.ext_comments comments,
    (SELECT count(*) FROM reposts WHERE post_id=p.id)::int reposts,
    p.shares_count shares,
    (SELECT count(*) FROM saves WHERE post_id=p.id)::int saves
-  FROM posts p WHERE p.user_id=$1 AND p.created_at>=CURRENT_DATE-($2::int-1)
-  ORDER BY p.created_at DESC LIMIT 200`,[req.user.id,days])).rows
-  .map(x=>({id:x.id,kind:x.kind,media_url:x.media_url,media_type:x.media_type,caption:x.caption,
-   created_at:x.created_at instanceof Date?x.created_at.toISOString():x.created_at,
-   views:+x.views||0,viewers:+x.viewers||0,follows:+x.follows||0,likes:+x.likes||0,
-   comments:+x.comments||0,reposts:+x.reposts||0,shares:+x.shares||0,saves:+x.saves||0}));
+  FROM posts p LEFT JOIN post_insights_custom c ON c.post_id=p.id
+  WHERE p.user_id=$1 AND NOT p.is_hidden${cloneOn?" AND p.source='ig_clone'":''}
+  ORDER BY p.created_at DESC LIMIT 500`,[req.user.id])).rows
+  .map(x=>{ const o={id:x.id,kind:x.kind,media_url:x.media_url,media_type:x.media_type,
+    thumbnail_url:x.custom_thumb||x.thumbnail_url||null,caption:x.caption,
+    created_at:x.created_at instanceof Date?x.created_at.toISOString():x.created_at};
+   for(const k of ['views','viewers','follows','likes','comments','reposts','shares','saves'])
+    o[k]=+(x.custom?.[k]??x[k])||0;
+   return o; });
  /* Audience: follows = rows begun in the period plus people who began AND
     left in it (their row is gone, the unfollow event remembers); unfollows
     are events only (tracking from 008, earlier losses are honestly unknown).
@@ -471,6 +481,7 @@ r.get('/me/dashboard',auth,wrap(async(req,res)=>{
  period.audience={follows:+fe.follows||0,unfollows:+fe.unfollows||0,
   net:(+fe.follows||0)-(+fe.unfollows||0),daily:audDaily,gender,age,
   countries:topOf('country'),cities:topOf('city'),languages:topOf('language'),active};
+ period.custom=await dashboardCustom(req.user.id,days);
  d.period=period;
  res.json({dashboard:d}); }));
 r.get('/me/saved',auth,wrap(async(req,res)=>{ const {rows}=await query(postSelect('JOIN saves sv ON sv.post_id=p.id AND sv.user_id=$1 WHERE NOT p.is_hidden ORDER BY sv.created_at DESC'),[req.user.id]);
