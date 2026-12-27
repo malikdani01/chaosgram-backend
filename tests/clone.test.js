@@ -52,6 +52,13 @@ profiles.second_acc={details:{username:'second_acc',fullName:'Second',biography:
   ok('imported reel insights open',(await call('GET',`/posts/${reel.id}/insights`,{token:A})).s===200);
   ok('own upload kept',(await call('GET',`/posts/${ownId}`,{token:A})).s===200);
   ok('persists (re-read)',(await call('GET','/me/instagram/clone',{token:A})).j.clone.profile.username==='first_acc');
+  // Dashboard Content = the fetched posts; a corrected number survives a refresh
+  const dash=async(T,d=30)=>(await call('GET','/me/dashboard?days='+d,{token:T})).j.dashboard;
+  let dc=(await dash(A)).content;
+  ok('content lists fetched posts with public counts',dc.length===2&&dc.find(p=>p.kind==='reel').likes===80&&dc.find(p=>p.kind==='reel').views===1500&&dc.find(p=>p.kind==='reel').thumbnail_url);
+  await call('PUT',`/posts/${reel.id}/insights/custom`,{token:A,body:{data:{views:4321}}});
+  await call('POST','/me/instagram/clone',{token:A,body:{refresh:true}}); st=await wait(A);
+  dc=(await dash(A)).content; ok('refresh keeps corrected video numbers',st.status==='done'&&dc.length===2&&dc.find(p=>p.id===reel.id).views===4321);
   ok('clone second',(await call('POST','/me/instagram/clone',{token:A,body:{url:'instagram.com/second_acc'}})).s===202);
   st=await wait(A); ok('second done',st.status==='done'&&st.imported_count===1);
   grid=(await call('GET','/users/owner1/posts',{token:A})).j.posts;

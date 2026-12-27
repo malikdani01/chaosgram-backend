@@ -368,6 +368,20 @@ let n=0; const ok=(name,cond)=>{assert(cond,name); n++; console.log('PASS',name)
   ok('thumbnail of someone else 404',(await call('POST',`/posts/${smallId}/insights/thumbnail`,{token:A,form:mk('')})).s===404);
   ok('reset custom',(await call('DELETE',`/posts/${smallId}/insights/custom`,{token:B})).s===200&&
     (await call('GET',`/posts/${smallId}/insights`,{token:B})).j.insights.custom===null);
+  // Dashboard editor (016)
+  const dashP=(T,d)=>call('GET','/me/dashboard?days='+d,{token:T}).then(x=>x.j.dashboard.period);
+  const real=await dashP(B,30); ok('dashboard custom null at first',real.custom===null);
+  const put=(T,body)=>call('PUT','/me/dashboard/custom',{token:T,body});
+  ok('dashboard save needs login',(await put(undefined,{days:30,data:{}})).s===401);
+  ok('dashboard bad days/number/percent 400',(await put(B,{days:5,data:{}})).s===400&&(await put(B,{days:30,data:{views:-1}})).s===400&&
+    (await put(B,{days:30,data:{gender:[{label:'Women',value:101}]}})).s===400);
+  const dd={views:5800,net:-4,pct_views:'+12% vs 26 Nov',s_views:[1,2,3],in_likes_reel_f:9,age:[{label:'18-24',women:20,men:30.5}],
+    countries:[{label:'Pakistan',value:61.2}],active:Array.from({length:7},()=>Array(8).fill(2))};
+  ok('dashboard save',(await put(B,{days:30,data:{...dd,evil:'x'}})).s===200);
+  const after=await dashP(B,30); assert.deepStrictEqual(after.custom.data,dd);
+  ok('dashboard re-read exact, tracked numbers untouched',after.views===real.views&&after.followers===real.followers);
+  ok('other period and other user unaffected',(await dashP(B,7)).custom===null&&(await dashP(A,30)).custom===null);
+  ok('dashboard reset',(await call('DELETE','/me/dashboard/custom?days=30',{token:B})).s===200&&(await dashP(B,30)).custom===null);
   console.log(`\n${n}/${n} tests PASS`);
  } finally { srv.close(); await close(); }
 })().catch(e=>{console.error('TEST FAILURE',e);process.exit(1);});
