@@ -1,0 +1,27 @@
+# Wakes the API every morning and starts the daily Home / Reels / Search feed.
+# 06:07, 07:07, 08:07 and 09:07 in Pakistan (UTC+5). Only the first successful
+# call does the work: the API makes one batch a day (src/feed.js).
+name: Daily feed
+on:
+  schedule:
+    - cron: "7 1,2,3,4 * * *"
+  workflow_dispatch:
+permissions: {}
+concurrency: daily-feed
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Start today's feed and wait for it
+        run: |
+          for i in $(seq 1 50); do
+            out=$(curl -sS -m 90 -X POST https://chaosgram-api.onrender.com/api/feed/tick || true)
+            echo "$out"
+            case "$out" in
+              *'"ready":true'*|*'"enabled":false'*) exit 0 ;;
+              *'"status":"error"'*|*'"status":"no_key"'*) echo "Feed did not finish; the next run tries again."; exit 1 ;;
+            esac
+            sleep 30
+          done
+          exit 1
