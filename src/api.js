@@ -8,6 +8,7 @@ r.use(adminRouter); // GET /config + /admin/* (src/admin.js)
 r.use(require('./keys')); // POST /auth/key + /admin/keys (src/keys.js)
 const {routes:dashboardRoutes,dashboardCustom}=require('./dashboard'); dashboardRoutes(r); // /me/dashboard/custom
 require('./instagram')(r); // /me/api-keys + /me/instagram/clone (src/instagram.js)
+const dailyFeed=require('./feed'); dailyFeed.routes(r); // /feed/tick + /admin/daily-feed (src/feed.js)
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:(+process.env.MAX_UPLOAD_MB||100)*1024*1024,files:1},
  fileFilter:(req,file,cb)=>{ const ok=/^(image\/(jpeg|png|webp|gif|heic|heif)|video\/(mp4|webm|quicktime))$/.test(file.mimetype); cb(ok?null:Object.assign(new Error('Only JPG/PNG/WebP/GIF images and MP4/WebM/MOV videos are allowed'),{status:400}),ok); }});
 const authLimiter=rateLimit({windowMs:15*60*1000,limit:30,standardHeaders:true,legacyHeaders:false});
@@ -217,35 +218,46 @@ r.get('/feed',auth,wrap(async(req,res)=>{ const {limit,offset}=page(req);
  // is own+followed, with the old empty-feed fallback so a new account
  // still sees something (flagged fallback:true).
  const everyone=(await getConfig()).feed_mode==='everyone';
+ // Today's batch travels beside the ordinary feed (`daily`), first page only.
+ dailyFeed.kick(); const batch=offset===0?await dailyFeed.live():null;
+ const daily=batch?(await query(postSelect('WHERE p.daily_batch=$2 AND NOT p.is_hidden ORDER BY p.created_at DESC'),[req.user.id,batch])).rows:[];
+ const own="AND p.source IS DISTINCT FROM 'daily_feed'";
  let {rows}=await query(postSelect(everyone
-  ?`WHERE p.kind='post' AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`
-  :`WHERE p.kind='post' AND NOT p.is_hidden AND (p.user_id=$1 OR p.user_id IN (SELECT following_id FROM follows WHERE follower_id=$1)) ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`),[req.user.id,limit,offset]);
+  ?`WHERE p.kind='post' AND NOT p.is_hidden ${own} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`
+  :`WHERE p.kind='post' AND NOT p.is_hidden ${own} AND (p.user_id=$1 OR p.user_id IN (SELECT following_id FROM follows WHERE follower_id=$1)) ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`),[req.user.id,limit,offset]);
  let fallback=false;
- if(!everyone&&!rows.length&&offset===0){ fallback=true; rows=(await query(postSelect(`WHERE p.kind='post' AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2`),[req.user.id,limit])).rows; }
- res.json({posts:rows.map(shapePost),fallback}); }));
+ if(!everyone&&!rows.length&&offset===0){ fallback=true; rows=(await query(postSelect(`WHERE p.kind='post' AND NOT p.is_hidden ${own} ORDER BY p.created_at DESC LIMIT $2`),[req.user.id,limit])).rows; }
+ res.json({posts:rows.map(shapePost),fallback,daily:daily.map(shapePost)}); }));
 r.get('/reels',optionalAuth,wrap(async(req,res)=>{ const {limit,offset}=page(req);
- const {rows}=await query(postSelect(`WHERE p.kind='reel' AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`),[meId(req),limit,offset]);
+ const batch=req.user?await dailyFeed.live():null; // signed in: Reels is today's batch
+ if(batch){ const {rows}=await query(postSelect("WHERE p.kind='reel' AND p.daily_batch=$4 AND NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2 OFFSET $3"),[meId(req),limit,offset,batch]);
+  if(rows.length||offset) return res.json({reels:rows.map(shapePost),daily:true}); }
+ const {rows}=await query(postSelect(`WHERE p.kind='reel' AND NOT p.is_hidden${dailyFeed.guestFilter(req)} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`),[meId(req),limit,offset]);
  res.json({reels:rows.map(shapePost)}); }));
 r.get('/explore',optionalAuth,wrap(async(req,res)=>{
  // Admin explore_limit is both the default size and the ceiling: a phone
  // asking for less gets less, asking for more (or nothing) gets the limit.
  const cap=(await getConfig()).explore_limit, {offset}=page(req), asked=+req.query.limit;
  const limit=Number.isFinite(asked)&&asked>0?Math.min(Math.floor(asked),cap):cap;
- const {rows}=await query(postSelect('WHERE NOT p.is_hidden ORDER BY p.created_at DESC LIMIT $2 OFFSET $3'),[meId(req),limit,offset]);
+ // Signed in with a daily batch: real daily posts first, then people's own uploads; cloned profiles stay on their profile.
+ const on=!!req.user&&!!(await dailyFeed.live());
+ const {rows}=await query(postSelect(on
+  ?"WHERE NOT p.is_hidden AND (p.source IS NULL OR p.source='daily_feed') ORDER BY p.daily_batch DESC NULLS LAST,p.created_at DESC LIMIT $2 OFFSET $3"
+  :`WHERE NOT p.is_hidden${dailyFeed.guestFilter(req)} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`),[meId(req),limit,offset]);
  res.json({items:rows.map(shapePost)}); }));
 r.get('/search',optionalAuth,wrap(async(req,res)=>{ const q='%'+str(req.query.q,60).toLowerCase()+'%';
  const users=(await query('SELECT * FROM users WHERE lower(username) LIKE $1 OR lower(display_name) LIKE $1 LIMIT 20',[q])).rows;
- const posts=(await query(postSelect('WHERE NOT p.is_hidden AND (lower(p.caption) LIKE $2 OR lower(u.username) LIKE $2) ORDER BY p.created_at DESC LIMIT 30'),[meId(req),q])).rows;
+ const posts=(await query(postSelect('WHERE NOT p.is_hidden'+dailyFeed.guestFilter(req)+' AND (lower(p.caption) LIKE $2 OR lower(u.username) LIKE $2) ORDER BY p.created_at DESC LIMIT 30'),[meId(req),q])).rows;
  res.json({users:users.map(publicUser),posts:posts.map(shapePost)}); }));
 r.get('/users/:username/posts',optionalAuth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
  const kind=req.query.kind; const {limit,offset}=page(req);
- const cl=t.ig_clone_active?" AND p.source='ig_clone'":''; // active clone: its posts only (own uploads stay in the database)
+ const cl=(t.ig_clone_active?" AND p.source='ig_clone'":'')+dailyFeed.guestFilter(req); // active clone: its posts only (own uploads stay in the database)
  const {rows}=kind?await query(postSelect('WHERE p.user_id=$2 AND p.kind=$3 AND NOT p.is_hidden'+cl+' ORDER BY p.created_at DESC LIMIT $4 OFFSET $5'),[meId(req),t.id,kind,limit,offset])
   :await query(postSelect('WHERE p.user_id=$2 AND NOT p.is_hidden'+cl+' ORDER BY p.created_at DESC LIMIT $3 OFFSET $4'),[meId(req),t.id,limit,offset]);
  res.json({posts:rows.map(shapePost)}); }));
 r.get('/users/:username/reels',optionalAuth,wrap(async(req,res)=>{ req.query.kind='reel';
  const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
- const {rows}=await query(postSelect(`WHERE p.user_id=$2 AND p.kind='reel' AND NOT p.is_hidden${t.ig_clone_active?" AND p.source='ig_clone'":''} ORDER BY p.created_at DESC`),[meId(req),t.id]);
+ const {rows}=await query(postSelect(`WHERE p.user_id=$2 AND p.kind='reel' AND NOT p.is_hidden${t.ig_clone_active?" AND p.source='ig_clone'":''}${dailyFeed.guestFilter(req)} ORDER BY p.created_at DESC`),[meId(req),t.id]);
  res.json({reels:rows.map(shapePost)}); }));
 r.get('/users/:username/reposts',optionalAuth,wrap(async(req,res)=>{ const t=await userByUsername(req.params.username); if(!t)fail(404,'User not found');
  const {limit,offset}=page(req);
@@ -254,7 +266,7 @@ r.get('/users/:username/reposts',optionalAuth,wrap(async(req,res)=>{ const t=awa
 // Reading a post no longer counts a view: this GET is anonymous and is also
 // called for images/details, so bumping here (as it used to) inflated the
 // number on every open. Views are registered only by POST /posts/:id/view.
-r.get('/posts/:id',optionalAuth,wrap(async(req,res)=>{ const p=await getPost(req.params.id,meId(req)); if(!p||(p.is_hidden&&p.user_id!==meId(req)))fail(404,'Post not found'); // admin-hidden: owner only
+r.get('/posts/:id',optionalAuth,wrap(async(req,res)=>{ const p=await getPost(req.params.id,meId(req)); if(!p||(p.is_hidden&&p.user_id!==meId(req))||(!req.user&&p.source==='daily_feed'))fail(404,'Post not found'); // admin-hidden: owner only
  res.json({post:shapePost(p)}); }));
 r.delete('/posts/:id',auth,wrap(async(req,res)=>{ const x=await query('DELETE FROM posts WHERE id=$1 AND user_id=$2 RETURNING id',[req.params.id,req.user.id]);
  if(!x.rows.length)fail(404,'Post not found or not yours'); res.json({ok:true}); }));

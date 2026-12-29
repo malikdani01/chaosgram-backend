@@ -154,17 +154,17 @@ r.post('/admin/claim',auth,wrap(async(req,res)=>{
    days before event tracking started honestly read 0. */
 r.get('/admin/dashboard',auth,requireAdmin,wrap(async(req,res)=>{
  const {rows:[c]}=await query(`SELECT
-  (SELECT count(*) FROM users)::int users,
+  (SELECT count(*) FROM users WHERE NOT is_feed_account)::int users,
   (SELECT count(*) FROM posts WHERE kind='post')::int posts,
   (SELECT count(*) FROM posts WHERE kind='reel')::int reels,
   (SELECT count(*) FROM stories WHERE expires_at>now())::int stories,
   (SELECT count(*) FROM messages)::int messages,
   (SELECT COALESCE(sum(view_count),0) FROM posts)::bigint views,
   (SELECT count(*) FROM comments)::int comments,
-  (SELECT count(*) FROM users WHERE created_at>=CURRENT_DATE)::int new_today,
-  (SELECT count(*) FROM users WHERE created_at>=now()-interval '7 days')::int new_7d`);
+  (SELECT count(*) FROM users WHERE created_at>=CURRENT_DATE AND NOT is_feed_account)::int new_today,
+  (SELECT count(*) FROM users WHERE created_at>=now()-interval '7 days' AND NOT is_feed_account)::int new_7d`);
  const {rows:days}=await query(`SELECT to_char(d,'YYYY-MM-DD') date,
-  (SELECT count(*) FROM users u WHERE u.created_at::date=d)::int users,
+  (SELECT count(*) FROM users u WHERE u.created_at::date=d AND NOT u.is_feed_account)::int users,
   (SELECT count(*) FROM post_view_events v WHERE v.created_at::date=d)::int views
   FROM generate_series(CURRENT_DATE-13,CURRENT_DATE,interval '1 day') d ORDER BY d`);
  res.json({...c,views:+c.views,series:{days:days.map(x=>({date:x.date,users:+x.users,views:+x.views}))}}); }));
@@ -180,8 +180,8 @@ const shapeAdminUser=u=>({...u,is_verified:!!u.is_verified,is_admin:!!u.is_admin
 const adminUserById=async id=>(await query(ADMIN_USER+' WHERE u.id=$1',[id])).rows[0];
 r.get('/admin/users',auth,requireAdmin,wrap(async(req,res)=>{
  const q='%'+str(req.query.q,80).toLowerCase()+'%';
- const {rows}=await query(ADMIN_USER+` WHERE lower(u.username) LIKE $1
-  OR lower(u.display_name) LIKE $1 OR lower(u.email) LIKE $1
+ const {rows}=await query(ADMIN_USER+` WHERE NOT u.is_feed_account AND (lower(u.username) LIKE $1
+  OR lower(u.display_name) LIKE $1 OR lower(u.email) LIKE $1)
   ORDER BY u.created_at DESC LIMIT 100`,[q]);
  res.json({users:rows.map(shapeAdminUser)}); }));
 r.patch('/admin/users/:id',auth,requireAdmin,wrap(async(req,res)=>{
@@ -285,7 +285,7 @@ r.post('/admin/announce',auth,requireAdmin,wrap(async(req,res)=>{
  const text=str(req.body?.text,1000);
  if(!text) fail(400,'Announcement text is required');
  const x=await query(`INSERT INTO notifications(id,user_id,actor_id,type,text)
-  SELECT gen_random_uuid()::text,u.id,$1,'announcement',$2 FROM users u RETURNING id`,
+  SELECT gen_random_uuid()::text,u.id,$1,'announcement',$2 FROM users u WHERE NOT u.is_feed_account RETURNING id`,
   [req.user.id,text]);
  res.json({ok:true,count:x.rows.length}); }));
 

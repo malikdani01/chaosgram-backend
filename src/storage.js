@@ -139,3 +139,16 @@ async function saveRemote(url,type,folder='chaosgram/imports'){
   return saveMedia({buffer:buf,mimetype:type==='video'?'video/mp4':'image/jpeg',originalname:type==='video'?'m.mp4':'m.jpg'},folder);
 }
 module.exports.saveRemote=saveRemote;
+
+// Delete a file we stored ourselves (old daily-feed media).
+async function removeRemote(key,type){
+  if(!key) return;
+  if((process.env.STORAGE_DRIVER||'local')!=='cloudinary'){
+    await fs.promises.unlink(path.join(__dirname,'..',process.env.UPLOAD_DIR||'uploads',path.basename(key))).catch(()=>{}); return; }
+  const {CLOUDINARY_CLOUD_NAME:cloud,CLOUDINARY_API_KEY:api,CLOUDINARY_API_SECRET:secret}=process.env;
+  const ts=Math.floor(Date.now()/1000), sig=crypto.createHash('sha1').update(`public_id=${key}&timestamp=${ts}${secret}`).digest('hex');
+  const form=new FormData(); form.append('public_id',key); form.append('api_key',api); form.append('timestamp',String(ts)); form.append('signature',sig);
+  const r=await fetch(`https://api.cloudinary.com/v1_1/${cloud}/${type==='video'?'video':'image'}/destroy`,{method:'POST',body:form});
+  if(!r.ok) throw new Error('Cloudinary destroy '+r.status);
+}
+module.exports.removeRemote=removeRemote;

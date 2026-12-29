@@ -152,4 +152,4 @@ module.exports=function(r){
   jobs.set(uid,job); if(module.exports._onJob) module.exports._onJob(job);
   res.status(202).json(stateOut((await query('SELECT * FROM instagram_clones WHERE user_id=$1',[uid])).rows[0])); }));
 };
-module.exports._internals={parseHandle,shapeItem,enc,dec};
+module.exports._internals={parseHandle,shapeItem,enc,dec,userKey,runActor};
